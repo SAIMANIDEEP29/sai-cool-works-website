@@ -16,12 +16,15 @@ export const BUSINESS_INFO = {
   bookingChannels: 'Website & WhatsApp',
 };
 
-export function getWhatsAppUrl(customMessage) {
+export function getWhatsAppUrl(customMessage, phone = BUSINESS_INFO.phone) {
+  const cleanPhone = String(phone || BUSINESS_INFO.phone).replace(/\D/g, '').slice(-10) || BUSINESS_INFO.phone;
   const defaultMsg =
     'Hello Sai Cool Works (Sai Ram), I would like to book an AC service. Please share technician availability.';
   const text = encodeURIComponent(customMessage || defaultMsg);
-  return `https://wa.me/91${BUSINESS_INFO.phone}?text=${text}`;
+  return `https://wa.me/91${cleanPhone}?text=${text}`;
 }
+
+export const GALLERY_CATEGORIES = ['Installation', 'Servicing', 'Gas Filling', 'Board Repair', 'Repair'];
 
 export const SERVICES_LIST = [
   {

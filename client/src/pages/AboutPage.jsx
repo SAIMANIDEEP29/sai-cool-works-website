@@ -1,30 +1,30 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Award, Clock, MapPin, ShieldCheck, Users, Wrench, CalendarCheck, PhoneCall } from 'lucide-react';
-import { BUSINESS_INFO } from '../data/businessData';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import GallerySection from '../components/GallerySection';
 
 export default function AboutPage() {
+  const { siteConfig } = useSiteConfig();
+
   return (
     <div className="bg-white">
-      {/* Header */}
       <section className="bg-gradient-to-r from-brand-950 via-brand-900 to-brand-700 text-white py-14">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-sky-200 border border-white/15">
-            About Sai Cool Works
+            About {siteConfig.business_name}
           </span>
           <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold">
             Built on Honest Diagnostics &amp; 24/7 Reliability
           </h1>
           <p className="mt-3 max-w-2xl text-sky-100 text-sm sm:text-base">
-            Founded and led by <strong>{BUSINESS_INFO.owner}</strong> in{' '}
-            <strong>{BUSINESS_INFO.location}</strong>, Sai Cool Works keeps homes and businesses cool across{' '}
-            {BUSINESS_INFO.coverage}.
+            Founded and led by <strong>{siteConfig.owner_name}</strong> in{' '}
+            <strong>{siteConfig.location}</strong>, {siteConfig.business_name} keeps homes and businesses cool{' '}
+            {siteConfig.coverage}.
           </p>
         </div>
       </section>
 
-      {/* Story */}
       <section className="py-16">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 grid gap-10 lg:grid-cols-12 items-center">
           <div className="lg:col-span-6">
@@ -32,6 +32,7 @@ export default function AboutPage() {
               <img
                 src="/images/gallery-servicing.jpg"
                 alt="Sai Cool Works deep AC servicing"
+                loading="lazy"
                 className="w-full aspect-[4/3] object-cover"
               />
             </div>
@@ -39,17 +40,17 @@ export default function AboutPage() {
 
           <div className="lg:col-span-6 space-y-5">
             <h2 className="font-display text-3xl font-extrabold text-brand-950">
-              Your Neighborhood HVAC Specialist in Patamata, Vijayawada
+              Your Trusted HVAC Specialist in {siteConfig.location}
             </h2>
             <p className="text-slate-600 leading-relaxed">
               In Andhra Pradesh’s intense summer heat, an AC breakdown can’t wait until morning. That’s why{' '}
-              <strong>Sai Cool Works</strong> operates <strong>24 hours a day, 7 days a week</strong> from our
-              workshop in <strong>Darsipeta, Patamata, Vijayawada</strong>.
+              <strong>{siteConfig.business_name}</strong> operates <strong>24 hours a day, 7 days a week</strong> from
+              our workshop in <strong>{siteConfig.location}</strong>.
             </p>
             <p className="text-slate-600 leading-relaxed">
               Whether it’s an emergency midnight compressor trip, precision new split AC installation, foam-jet deep
               cleaning, refrigerant leak detection &amp; gas filling, or specialized inverter PCB board repair,{' '}
-              <strong>Sai Ram</strong> and our trained technicians fix it right the first time — for{' '}
+              <strong>{siteConfig.owner_name}</strong> and our trained technicians fix it right the first time — for{' '}
               <strong>all AC brands</strong>.
             </p>
 
@@ -85,18 +86,17 @@ export default function AboutPage() {
                 Book a Service
               </Link>
               <a
-                href={`tel:+91${BUSINESS_INFO.phone}`}
+                href={`tel:+91${siteConfig.phone}`}
                 className="inline-flex items-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-5 py-3 text-sm font-bold text-brand-900 hover:bg-brand-100 transition"
               >
                 <PhoneCall className="h-4 w-4" />
-                Call {BUSINESS_INFO.owner}: {BUSINESS_INFO.phone}
+                Call {siteConfig.owner_name}: {siteConfig.phone}
               </a>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Standards Banner */}
       <section className="py-12 bg-brand-50 border-y border-sky-100">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 grid gap-6 md:grid-cols-3 text-center">
           <div className="bg-white rounded-2xl p-6 border border-sky-100 shadow-2xs">
@@ -109,10 +109,9 @@ export default function AboutPage() {
           </div>
           <div className="bg-white rounded-2xl p-6 border border-sky-100 shadow-2xs">
             <MapPin className="h-8 w-8 text-brand-700 mx-auto mb-3" />
-            <h3 className="font-display font-bold text-brand-950">Darsipeta, Patamata HQ</h3>
+            <h3 className="font-display font-bold text-brand-950">{siteConfig.location}</h3>
             <p className="text-xs sm:text-sm text-slate-600 mt-1.5">
-              Centrally positioned in Vijayawada to reach Patamata, Benz Circle, Governorpet, Auto Nagar, and Guntur
-              fast.
+              Serving residential and commercial customers {siteConfig.coverage} 24 hours a day.
             </p>
           </div>
           <div className="bg-white rounded-2xl p-6 border border-sky-100 shadow-2xs">
@@ -125,7 +124,6 @@ export default function AboutPage() {
         </div>
       </section>
 
-      {/* Gallery */}
       <GallerySection />
     </div>
   );

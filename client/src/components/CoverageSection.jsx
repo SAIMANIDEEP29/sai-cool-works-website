@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { MapPin, Clock, CheckCircle2, ArrowRight, Building2, Home } from 'lucide-react';
-import { BUSINESS_INFO } from '../data/businessData';
+import { useSiteConfig } from '../context/SiteConfigContext';
 
 const AP_REGIONS = [
   'Vijayawada & NTR District',
@@ -13,6 +13,8 @@ const AP_REGIONS = [
 ];
 
 export default function CoverageSection() {
+  const { siteConfig } = useSiteConfig();
+
   return (
     <section id="coverage" className="py-16 bg-gradient-to-b from-brand-50/70 to-white border-y border-sky-100">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -26,9 +28,9 @@ export default function CoverageSection() {
                 Service is Available Across Andhra Pradesh
               </h2>
               <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                From our workshop at <strong>{BUSINESS_INFO.location}</strong>, Sai Cool Works provides 24/7
-                residential and commercial AC repair, installation, servicing, gas filling, and PCB board repairs
-                across all districts of <strong>Andhra Pradesh</strong>.
+                From our workshop at <strong>{siteConfig.location}</strong>, {siteConfig.business_name} provides 24/7
+                residential and commercial AC repair, installation, servicing, gas filling, and PCB board repairs{' '}
+                <strong>{siteConfig.coverage}</strong>.
               </p>
 
               <div className="grid sm:grid-cols-2 gap-3 pt-2">

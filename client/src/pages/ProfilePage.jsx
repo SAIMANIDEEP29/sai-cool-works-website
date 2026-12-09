@@ -88,8 +88,9 @@ export default function ProfilePage() {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
+                <label htmlFor="prof-name" className="block text-xs font-bold text-slate-700 mb-1">Full Name *</label>
                 <input
+                  id="prof-name"
                   required
                   type="text"
                   value={form.name}
@@ -98,8 +99,9 @@ export default function ProfilePage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Phone Number *</label>
+                <label htmlFor="prof-phone" className="block text-xs font-bold text-slate-700 mb-1">Phone Number *</label>
                 <input
+                  id="prof-phone"
                   required
                   type="tel"
                   value={form.phone}
@@ -111,8 +113,9 @@ export default function ProfilePage() {
 
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Email (Read Only)</label>
+                <label htmlFor="prof-email" className="block text-xs font-bold text-slate-700 mb-1">Email (Read Only)</label>
                 <input
+                  id="prof-email"
                   disabled
                   type="email"
                   value={user.email}
@@ -120,8 +123,9 @@ export default function ProfilePage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">City</label>
+                <label htmlFor="prof-city" className="block text-xs font-bold text-slate-700 mb-1">City</label>
                 <input
+                  id="prof-city"
                   type="text"
                   value={form.city}
                   onChange={(e) => setForm({ ...form, city: e.target.value })}
@@ -131,8 +135,9 @@ export default function ProfilePage() {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Saved Service Address</label>
+              <label htmlFor="prof-address" className="block text-xs font-bold text-slate-700 mb-1">Saved Service Address</label>
               <input
+                id="prof-address"
                 type="text"
                 value={form.address}
                 onChange={(e) => setForm({ ...form, address: e.target.value })}
@@ -141,8 +146,9 @@ export default function ProfilePage() {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Change Password (Optional)</label>
+              <label htmlFor="prof-password" className="block text-xs font-bold text-slate-700 mb-1">Change Password (Optional)</label>
               <input
+                id="prof-password"
                 type="password"
                 minLength={6}
                 value={form.newPassword}

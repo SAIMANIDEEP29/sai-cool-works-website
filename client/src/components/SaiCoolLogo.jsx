@@ -1,6 +1,6 @@
 import React from 'react';
 
-export default function SaiCoolLogo({ variant = 'light', compact = false }) {
+export default function SaiCoolLogo({ variant = 'light', compact = false, businessName = 'Sai Cool Works' }) {
   const isDark = variant === 'dark';
 
   return (
@@ -13,9 +13,7 @@ export default function SaiCoolLogo({ variant = 'light', compact = false }) {
           xmlns="http://www.w3.org/2000/svg"
           aria-hidden="true"
         >
-          {/* Outer Cooling Ring */}
           <circle cx="20" cy="20" r="15.5" stroke="currentColor" strokeOpacity="0.28" strokeWidth="1.5" />
-          {/* Stylized Snowflake + Precision Airflow */}
           <path
             d="M20 7V33M9.5 13.5L30.5 26.5M30.5 13.5L9.5 26.5"
             stroke="currentColor"
@@ -46,15 +44,21 @@ export default function SaiCoolLogo({ variant = 'light', compact = false }) {
           <circle cx="20" cy="20" r="3.4" fill="#0284c7" stroke="#ffffff" strokeWidth="1.8" />
         </svg>
         <span className="absolute -right-1 -top-1 flex h-3 w-3">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-300 opacity-75" />
+          <span className="motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-300 opacity-75" />
           <span className="relative inline-flex rounded-full h-3 w-3 bg-sky-400 border border-white" />
         </span>
       </div>
 
       {!compact && (
         <div className="leading-tight">
-          <div className={`font-display text-lg font-extrabold tracking-tight ${isDark ? 'text-white' : 'text-brand-950'}`}>
-            SAI <span className={isDark ? 'text-sky-300' : 'text-brand-600'}>COOL</span> WORKS
+          <div className={`font-display text-lg font-extrabold tracking-tight uppercase ${isDark ? 'text-white' : 'text-brand-950'}`}>
+            {businessName === 'Sai Cool Works' ? (
+              <>
+                SAI <span className={isDark ? 'text-sky-300' : 'text-brand-600'}>COOL</span> WORKS
+              </>
+            ) : (
+              businessName
+            )}
           </div>
           <div className={`text-[11px] font-semibold uppercase tracking-wider ${isDark ? 'text-sky-200/90' : 'text-slate-500'}`}>
             24/7 AC Repair &amp; Care

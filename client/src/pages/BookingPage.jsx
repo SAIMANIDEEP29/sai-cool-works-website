@@ -25,11 +25,11 @@ import { useSiteConfig } from '../context/SiteConfigContext';
 export default function BookingPage() {
   const [searchParams] = useSearchParams();
   const { user } = useAuth();
-  const { services, siteConfig } = useSiteConfig();
+  const { services, servicesLoaded, siteConfig } = useSiteConfig();
   const [activeTab, setActiveTab] = useState('new');
 
   const initialService = searchParams.get('service') || 'AC Repair';
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = new Date().toLocaleDateString('en-CA');
 
   const [form, setForm] = useState({
     customer_name: '',
@@ -51,10 +51,10 @@ export default function BookingPage() {
   });
 
   useEffect(() => {
-    if (services.length > 0 && !services.some((s) => s.name === form.service_type)) {
+    if (servicesLoaded && services.length > 0 && !services.some((s) => s.name === form.service_type)) {
       setForm((prev) => ({ ...prev, service_type: services[0].name }));
     }
-  }, [services, form.service_type]);
+  }, [servicesLoaded, services, form.service_type]);
 
   useEffect(() => {
     if (user) {
@@ -108,7 +108,7 @@ export default function BookingPage() {
 
   const handleWhatsAppBooking = () => {
     const msg = `Hello ${siteConfig.business_name} (${siteConfig.owner_name}),\nI would like to book an AC service:\n• Service: ${form.service_type}${form.custom_service_note ? ` (${form.custom_service_note})` : ''}\n• AC: ${form.units_count}x ${form.brand} ${form.ac_type}\n• Customer: ${form.customer_name || 'Customer'} (${form.customer_type})\n• Phone: ${form.customer_phone || 'Not entered'}\n• Email: ${form.customer_email || 'Not entered'}\n• Location: ${form.address ? form.address + ', ' : ''}${form.area}, ${form.city}\n• Preferred: ${form.preferred_date} (${form.preferred_slot})\n• Payment: ${form.payment_method}\n• Notes: ${form.issue_description || 'N/A'}`;
-    window.open(getWhatsAppUrl(msg), '_blank', 'noopener,noreferrer');
+    window.open(getWhatsAppUrl(msg, siteConfig.phone), '_blank', 'noopener,noreferrer');
   };
 
   const handleTrack = async (e) => {
@@ -476,6 +476,7 @@ export default function BookingPage() {
                     <label className="block text-xs font-bold text-slate-700 mb-1">Preferred Date *</label>
                     <input
                       required
+                      min={todayStr}
                       type="date"
                       value={form.preferred_date}
                       onChange={(e) => setForm({ ...form, preferred_date: e.target.value })}

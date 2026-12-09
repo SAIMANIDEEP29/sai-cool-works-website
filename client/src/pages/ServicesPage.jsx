@@ -14,7 +14,7 @@ import { useSiteConfig } from '../context/SiteConfigContext';
 import BrandLogosGrid from '../components/BrandLogosGrid';
 
 export default function ServicesPage() {
-  const { services } = useSiteConfig();
+  const { services, siteConfig } = useSiteConfig();
 
   return (
     <div className="bg-slate-50">
@@ -45,6 +45,7 @@ export default function ServicesPage() {
                 <img
                   src={service.image}
                   alt={service.name}
+                  loading="lazy"
                   className="h-full w-full object-cover"
                 />
                 <div className="absolute left-4 top-4 rounded-full bg-brand-950/85 backdrop-blur px-3.5 py-1.5 text-xs font-bold text-white">
@@ -82,7 +83,7 @@ export default function ServicesPage() {
                     Book {service.name}
                   </Link>
                   <a
-                    href={getWhatsAppUrl(`Hello Sai Cool Works, I need ${service.name}. Please share availability.`)}
+                    href={getWhatsAppUrl(`Hello ${siteConfig.business_name}, I need ${service.name}. Please share availability.`, siteConfig.phone)}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-700 hover:bg-emerald-100 transition"

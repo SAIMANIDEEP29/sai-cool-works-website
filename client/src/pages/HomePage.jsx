@@ -63,7 +63,7 @@ export default function HomePage() {
           <div className="grid items-center gap-10 lg:grid-cols-12">
             <div className="lg:col-span-7 space-y-6">
               <div className="inline-flex flex-wrap items-center gap-2 rounded-full bg-white/10 px-4 py-1.5 text-xs font-bold uppercase tracking-wider text-sky-200 border border-white/15 backdrop-blur">
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="h-2 w-2 rounded-full bg-emerald-400 motion-safe:animate-pulse" />
                 24/7 Emergency &amp; Scheduled AC Service • {siteConfig.coverage}
               </div>
 
@@ -91,7 +91,7 @@ export default function HomePage() {
                   Book Service Online
                 </Link>
                 <a
-                  href={getWhatsAppUrl()}
+                  href={getWhatsAppUrl(undefined, siteConfig.phone)}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-emerald-950/25 hover:bg-emerald-400 transition"
@@ -289,7 +289,7 @@ export default function HomePage() {
                 Book on Website
               </Link>
               <a
-                href={getWhatsAppUrl()}
+                href={getWhatsAppUrl(undefined, siteConfig.phone)}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 py-3.5 text-sm font-extrabold text-white hover:bg-emerald-400 transition"

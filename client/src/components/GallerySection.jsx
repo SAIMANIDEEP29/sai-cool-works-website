@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { MapPin, Sparkles, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { GALLERY_CATEGORIES } from '../data/businessData';
 
-const CATEGORIES = ['All', 'Installation', 'Servicing', 'Gas Filling', 'Board Repair', 'Repair'];
+const CATEGORIES = ['All', ...GALLERY_CATEGORIES];
 
 export default function GallerySection({ compact = false }) {
   const [items, setItems] = useState([]);
@@ -14,6 +15,15 @@ export default function GallerySection({ compact = false }) {
       .then((res) => setItems(res.items || []))
       .catch(() => setItems([]));
   }, []);
+
+  useEffect(() => {
+    if (!selectedItem) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setSelectedItem(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedItem]);
 
   const filtered = activeCat === 'All' ? items : items.filter((i) => i.category === activeCat);
   const displayItems = compact ? filtered.slice(0, 6) : filtered;
@@ -37,6 +47,7 @@ export default function GallerySection({ compact = false }) {
           <div className="flex flex-wrap gap-2">
             {CATEGORIES.map((cat) => (
               <button
+                type="button"
                 key={cat}
                 onClick={() => setActiveCat(cat)}
                 className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
@@ -53,15 +64,17 @@ export default function GallerySection({ compact = false }) {
 
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {displayItems.map((item) => (
-            <div
+            <button
+              type="button"
               key={item.id}
               onClick={() => setSelectedItem(item)}
-              className="group cursor-pointer overflow-hidden rounded-2xl border border-sky-100 bg-white shadow-sm hover:shadow-xl hover:border-sky-200 transition-all duration-300"
+              className="group text-left cursor-pointer overflow-hidden rounded-2xl border border-sky-100 bg-white shadow-sm hover:shadow-xl hover:border-sky-200 transition-all duration-300"
             >
               <div className="relative aspect-[16/10] overflow-hidden bg-slate-100">
                 <img
                   src={item.image_url}
                   alt={item.title}
+                  loading="lazy"
                   className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-500"
                 />
                 <span className="absolute left-3 top-3 rounded-full bg-brand-950/85 backdrop-blur px-3 py-1 text-[11px] font-bold text-white">
@@ -78,12 +91,15 @@ export default function GallerySection({ compact = false }) {
                 </h3>
                 <p className="mt-2 text-sm text-slate-600 line-clamp-2">{item.description}</p>
               </div>
-            </div>
+            </button>
           ))}
         </div>
 
         {selectedItem && (
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="gallery-modal-title"
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4"
             onClick={() => setSelectedItem(null)}
           >
@@ -92,6 +108,8 @@ export default function GallerySection({ compact = false }) {
               onClick={(e) => e.stopPropagation()}
             >
               <button
+                type="button"
+                aria-label="Close gallery preview"
                 onClick={() => setSelectedItem(null)}
                 className="absolute right-3 top-3 z-10 rounded-full bg-white/90 p-2 text-slate-800 shadow hover:bg-white cursor-pointer"
               >
@@ -112,7 +130,9 @@ export default function GallerySection({ compact = false }) {
                     {selectedItem.location}
                   </span>
                 </div>
-                <h3 className="font-display text-xl font-bold text-brand-950">{selectedItem.title}</h3>
+                <h3 id="gallery-modal-title" className="font-display text-xl font-bold text-brand-950">
+                  {selectedItem.title}
+                </h3>
                 <p className="mt-2 text-sm leading-relaxed text-slate-600">{selectedItem.description}</p>
               </div>
             </div>

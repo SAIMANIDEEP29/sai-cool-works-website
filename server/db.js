@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const bcrypt = require('bcryptjs');
 
@@ -24,6 +25,7 @@ db.exec(`
     city TEXT DEFAULT 'Vijayawada',
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'customer',
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -109,12 +111,23 @@ db.exec(`
     value TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE INDEX IF NOT EXISTS idx_bookings_user_id ON bookings(user_id);
+  CREATE INDEX IF NOT EXISTS idx_bookings_phone ON bookings(customer_phone);
+  CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status);
+  CREATE INDEX IF NOT EXISTS idx_bookings_created_at ON bookings(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_notifications_booking_type ON email_notifications(booking_id, recipient_type);
 `);
 
-// Safe column migration for existing DBs
+// Safe column migrations for existing DBs
 const notifCols = db.prepare('PRAGMA table_info(email_notifications)').all();
 if (!notifCols.some((c) => c.name === 'recipient_type')) {
   db.exec(`ALTER TABLE email_notifications ADD COLUMN recipient_type TEXT NOT NULL DEFAULT 'admin'`);
+}
+
+const userCols = db.prepare('PRAGMA table_info(users)').all();
+if (!userCols.some((c) => c.name === 'token_version')) {
+  db.exec(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1`);
 }
 
 const DEFAULT_SERVICES = [
@@ -304,281 +317,117 @@ const DEFAULT_SITE_SETTINGS = {
   smtp_host: process.env.SMTP_HOST || 'smtp.gmail.com',
   smtp_port: process.env.SMTP_PORT || '587',
   smtp_user: process.env.SMTP_USER || '',
-  smtp_pass: process.env.SMTP_PASS || '',
+  smtp_pass: '',
 };
 
+function runInTransaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 function seedInitialData() {
-  const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
-  if (userCount === 0) {
-    const adminHash = bcrypt.hashSync('SaiCoolAdmin@2026', 10);
-    const customerHash = bcrypt.hashSync('Customer@123', 10);
+  runInTransaction(() => {
+    const userCount = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
+    if (userCount === 0) {
+      const adminPassword = process.env.SEED_ADMIN_PASSWORD || crypto.randomBytes(16).toString('base64url');
+      const adminHash = bcrypt.hashSync(adminPassword, 10);
+      const ownerEmail = process.env.OWNER_EMAIL || 'Pagadalasairam013@gmail.com';
+      const ownerName = process.env.OWNER_NAME || 'Sai Ram';
+      const ownerPhone = process.env.BUSINESS_PHONE || '9492085633';
 
-    const insertUser = db.prepare(`
-      INSERT INTO users (name, email, phone, address, city, password_hash, role)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      db.prepare(`
+        INSERT INTO users (name, email, phone, address, city, password_hash, role, token_version)
+        VALUES (?, ?, ?, ?, ?, ?, 'admin', 1)
+      `).run(ownerName, ownerEmail, ownerPhone, 'Darsipeta, Patamata', 'Vijayawada', adminHash);
+
+      if (!process.env.SEED_ADMIN_PASSWORD) {
+        console.warn(`[Sai Cool Works] Seeded initial admin user (${ownerEmail}) with a generated random password. Set SEED_ADMIN_PASSWORD in .env if resetting a fresh DB.`);
+      }
+    }
+
+    const galleryCount = db.prepare('SELECT COUNT(*) AS count FROM gallery_items').get().count;
+    if (galleryCount === 0) {
+      const insertGallery = db.prepare(`
+        INSERT INTO gallery_items (title, category, location, description, image_url, is_featured)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+
+      insertGallery.run(
+        'Precision Split AC Installation & Concealed Piping',
+        'Installation',
+        'Patamata, Vijayawada',
+        'Zero-vibration wall mounting, level calibration, insulated copper line routing, and vacuum leak testing for a 1.5 Ton Inverter Split AC.',
+        '/images/gallery-install.jpg',
+        1
+      );
+      insertGallery.run(
+        '360° Foam-Jet Deep AC Servicing',
+        'Servicing',
+        'Benz Circle, Vijayawada',
+        'Mess-free waterproof wash jacket cleaning of evaporator coils, drain tray, blower wheel, and outdoor condenser fins.',
+        '/images/gallery-servicing.jpg',
+        1
+      );
+      insertGallery.run(
+        'Refrigerant Gas Refilling & PCB Diagnostics',
+        'Gas Filling',
+        'Darsipeta, Vijayawada',
+        'Digital manifold pressure balancing (R32 / R410A / R22) combined with inverter PCB board component-level fault testing.',
+        '/images/gallery-gas-pcb.jpg',
+        1
+      );
+      insertGallery.run(
+        'Inverter AC PCB Board Component Repair',
+        'Board Repair',
+        'Auto Nagar, Vijayawada',
+        'Complete chip-level diagnostics, relay replacement, surge protection repair, and sensor calibration for Daikin, LG, and Voltas boards.',
+        '/images/gallery-gas-pcb.jpg',
+        1
+      );
+      insertGallery.run(
+        '24/7 Emergency Cooling Restoration',
+        'Repair',
+        'Guntur & Mangalagiri',
+        'Rapid night-shift troubleshooting for compressor tripping, water leakage, and sudden cooling loss across residential and commercial sites.',
+        '/images/hero-ac.jpg',
+        1
+      );
+    }
+
+    const serviceCount = db.prepare('SELECT COUNT(*) AS count FROM services').get().count;
+    if (serviceCount === 0) {
+      const insertService = db.prepare(`
+        INSERT INTO services (slug, name, short_desc, starting_price, turnaround, image, highlights_json, is_active, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+      `);
+      DEFAULT_SERVICES.forEach((s, idx) => {
+        insertService.run(
+          s.slug,
+          s.name,
+          s.short_desc,
+          s.starting_price,
+          s.turnaround,
+          s.image,
+          JSON.stringify(s.highlights),
+          idx + 1
+        );
+      });
+    }
+
+    const insertSetting = db.prepare(`
+      INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)
     `);
-
-    insertUser.run(
-      'Sai Ram',
-      'Pagadalasairam013@gmail.com',
-      '9492085633',
-      'Darsipeta, Patamata',
-      'Vijayawada',
-      adminHash,
-      'admin'
-    );
-
-    const cust1 = insertUser.run(
-      'Ravi Kumar',
-      'ravi.vja@example.com',
-      '9848012345',
-      'Door No 12-4-56, Patamata Lanka',
-      'Vijayawada',
-      customerHash,
-      'customer'
-    );
-
-    const cust2 = insertUser.run(
-      'Lakshmi Narayana',
-      'lakshmi.gnt@example.com',
-      '9849123456',
-      'Brodipet 4th Lane, Near Park',
-      'Guntur',
-      customerHash,
-      'customer'
-    );
-
-    const insertBooking = db.prepare(`
-      INSERT INTO bookings (
-        booking_code, user_id, customer_name, customer_phone, customer_email,
-        customer_type, service_type, ac_type, brand, units_count,
-        area, city, address, preferred_date, preferred_slot,
-        issue_description, payment_method, payment_status, estimated_amount,
-        status, assigned_technician, admin_notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const b1 = insertBooking.run(
-      'SCW-2026-1001',
-      cust1.lastInsertRowid,
-      'Ravi Kumar',
-      '9848012345',
-      'ravi.vja@example.com',
-      'Residential',
-      'AC Servicing',
-      'Split AC',
-      'Daikin',
-      2,
-      'Patamata',
-      'Vijayawada',
-      'Door No 12-4-56, Patamata Lanka, Vijayawada',
-      '2026-12-10',
-      'Morning (8 AM - 12 PM)',
-      'Annual foam-jet deep cleaning for 2 bedroom split units before summer.',
-      'UPI',
-      'Paid',
-      1198,
-      'Completed',
-      'Sai Ram & Team',
-      'Both indoor and outdoor coils washed; cooling delta verified at 11°C.'
-    );
-
-    const b2 = insertBooking.run(
-      'SCW-2026-1002',
-      cust1.lastInsertRowid,
-      'Ravi Kumar',
-      '9848012345',
-      'ravi.vja@example.com',
-      'Residential',
-      'Gas Filling',
-      'Split AC',
-      'LG',
-      1,
-      'Benz Circle',
-      'Vijayawada',
-      'Flat 302, Sai Residency, Benz Circle, Vijayawada',
-      '2026-12-11',
-      'Afternoon (12 PM - 4 PM)',
-      'Low cooling and ice formation on suction line. Suspected R32 gas leak.',
-      'Cash',
-      'Pending',
-      2499,
-      'Technician Assigned',
-      'Mahesh (Senior HVAC Tech)',
-      'Carry nitrogen cylinder, flare nut kit, and R32 refrigerant.'
-    );
-
-    const b3 = insertBooking.run(
-      'SCW-2026-1003',
-      cust2.lastInsertRowid,
-      'Lakshmi Narayana',
-      '9849123456',
-      'lakshmi.gnt@example.com',
-      'Commercial',
-      'Board Repair',
-      'Cassette AC',
-      'Blue Star',
-      1,
-      'Brodipet',
-      'Guntur',
-      'Sri Venkateswara Diagnostics, Brodipet 4th Lane, Guntur',
-      '2026-12-09',
-      'Immediate 24/7 Emergency',
-      'Inverter outdoor PCB showing communication error E6; clinic reception AC down.',
-      'UPI',
-      'Pending',
-      1899,
-      'In Progress',
-      'Sai Ram',
-      'Inspecting IPM module and SMPS section on outdoor board.'
-    );
-
-    const b4 = insertBooking.run(
-      'SCW-2026-1004',
-      null,
-      'Srinivas Rao',
-      '9989054321',
-      'srinivas.vizag@example.com',
-      'Commercial',
-      'AC Installation',
-      'Split AC',
-      'Voltas',
-      4,
-      'MVP Colony',
-      'Visakhapatnam',
-      'TechPark Floor 2, Sector 4, MVP Colony, Visakhapatnam',
-      '2026-12-12',
-      'Morning (8 AM - 12 PM)',
-      'New office fit-out requiring 4 split AC installations with concealed copper piping.',
-      'UPI',
-      'Pending',
-      5996,
-      'Confirmed',
-      'AP Commercial Crew',
-      'Confirmed 18ft copper pipe per unit; vacuum pump test scheduled.'
-    );
-
-    const insertEmail = db.prepare(`
-      INSERT INTO email_notifications (booking_id, recipient_email, recipient_type, subject, body_preview, status)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-
-    insertEmail.run(
-      b2.lastInsertRowid,
-      'Pagadalasairam013@gmail.com',
-      'admin',
-      '[New Booking SCW-2026-1002] Gas Filling - Benz Circle, Vijayawada',
-      'Customer: Ravi Kumar (9848012345) | Service: Gas Filling (LG Split AC) | Slot: Afternoon (12 PM - 4 PM) | Payment: Cash',
-      'simulated_logged'
-    );
-    insertEmail.run(
-      b2.lastInsertRowid,
-      'ravi.vja@example.com',
-      'customer',
-      'Booking Confirmed: SCW-2026-1002 | Sai Cool Works',
-      'Hi Ravi Kumar, your Gas Filling booking (SCW-2026-1002) is received.',
-      'simulated_logged'
-    );
-    insertEmail.run(
-      b3.lastInsertRowid,
-      'Pagadalasairam013@gmail.com',
-      'admin',
-      '[24/7 EMERGENCY SCW-2026-1003] Board Repair - Brodipet, Guntur',
-      'Customer: Lakshmi Narayana (9849123456) | Commercial Cassette AC (Blue Star) | Immediate 24/7 Dispatch',
-      'simulated_logged'
-    );
-    insertEmail.run(
-      b4.lastInsertRowid,
-      'Pagadalasairam013@gmail.com',
-      'admin',
-      '[New Booking SCW-2026-1004] AC Installation - MVP Colony, Visakhapatnam',
-      'Customer: Srinivas Rao (9989054321) | 4x Voltas Split AC Installation | Payment: UPI',
-      'simulated_logged'
-    );
-  }
-
-  const galleryCount = db.prepare('SELECT COUNT(*) AS count FROM gallery_items').get().count;
-  if (galleryCount === 0) {
-    const insertGallery = db.prepare(`
-      INSERT INTO gallery_items (title, category, location, description, image_url, is_featured)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-
-    insertGallery.run(
-      'Precision Split AC Installation & Concealed Piping',
-      'Installation',
-      'Patamata, Vijayawada',
-      'Zero-vibration wall mounting, level calibration, insulated copper line routing, and vacuum leak testing for a 1.5 Ton Inverter Split AC.',
-      '/images/gallery-install.jpg',
-      1
-    );
-    insertGallery.run(
-      '360° Foam-Jet Deep AC Servicing',
-      'Servicing',
-      'Benz Circle, Vijayawada',
-      'Mess-free waterproof wash jacket cleaning of evaporator coils, drain tray, blower wheel, and outdoor condenser fins.',
-      '/images/gallery-servicing.jpg',
-      1
-    );
-    insertGallery.run(
-      'Refrigerant Gas Refilling & PCB Diagnostics',
-      'Gas Filling',
-      'Darsipeta, Vijayawada',
-      'Digital manifold pressure balancing (R32 / R410A / R22) combined with inverter PCB board component-level fault testing.',
-      '/images/gallery-gas-pcb.jpg',
-      1
-    );
-    insertGallery.run(
-      'Inverter AC PCB Board Component Repair',
-      'Board Repair',
-      'Auto Nagar, Vijayawada',
-      'Complete chip-level diagnostics, relay replacement, surge protection repair, and sensor calibration for Daikin, LG, and Voltas boards.',
-      '/images/gallery-gas-pcb.jpg',
-      1
-    );
-    insertGallery.run(
-      '24/7 Emergency Cooling Restoration',
-      'Repair',
-      'Guntur & Mangalagiri',
-      'Rapid night-shift troubleshooting for compressor tripping, water leakage, and sudden cooling loss across residential and commercial sites.',
-      '/images/hero-ac.jpg',
-      1
-    );
-  }
-
-  const msgCount = db.prepare('SELECT COUNT(*) AS count FROM contact_messages').get().count;
-  if (msgCount === 0) {
-    db.prepare(`
-      INSERT INTO contact_messages (name, phone, email, area, subject, message, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      'Anand Babu',
-      '9701122334',
-      'anand.hotel@example.com',
-      'Governorpet, Vijayawada',
-      'Annual Maintenance Contract (AMC) for 12 Hotel ACs',
-      'Looking for quarterly servicing & 24/7 priority breakdown support for 12 split ACs in our boutique hotel near Besant Road.',
-      'Unread'
-    );
-  }
-
-  const serviceCount = db.prepare('SELECT COUNT(*) AS count FROM services').get().count;
-  if (serviceCount === 0) {
-    const insertService = db.prepare(`
-      INSERT INTO services (slug, name, short_desc, starting_price, turnaround, image, highlights_json, is_active, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-    `);
-    DEFAULT_SERVICES.forEach((s, idx) => {
-      insertService.run(s.slug, s.name, s.short_desc, s.starting_price, s.turnaround, s.image, JSON.stringify(s.highlights), idx + 1);
-    });
-  }
-
-  const insertSetting = db.prepare(`
-    INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)
-  `);
-  for (const [k, v] of Object.entries(DEFAULT_SITE_SETTINGS)) {
-    insertSetting.run(k, String(v));
-  }
+    for (const [k, v] of Object.entries(DEFAULT_SITE_SETTINGS)) {
+      insertSetting.run(k, String(v));
+    }
+  });
 }
 
 seedInitialData();
@@ -594,3 +443,4 @@ function getAllSettings() {
 
 module.exports = db;
 module.exports.getAllSettings = getAllSettings;
+module.exports.runInTransaction = runInTransaction;

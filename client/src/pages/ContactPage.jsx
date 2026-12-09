@@ -12,9 +12,11 @@ import {
 } from 'lucide-react';
 import { BUSINESS_INFO, getWhatsAppUrl } from '../data/businessData';
 import { apiRequest } from '../lib/api';
+import { useSiteConfig } from '../context/SiteConfigContext';
 import CoverageSection from '../components/CoverageSection';
 
 export default function ContactPage() {
+  const { siteConfig } = useSiteConfig();
   const [form, setForm] = useState({
     name: '',
     phone: '',
@@ -59,17 +61,16 @@ export default function ContactPage() {
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-sky-200 border border-white/15">
             24/7 Support Desk
           </span>
-          <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold">Contact Sai Cool Works</h1>
+          <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold">Contact {siteConfig.business_name}</h1>
           <p className="mt-3 max-w-2xl text-sky-100 text-sm sm:text-base">
-            Speak directly with <strong>{BUSINESS_INFO.owner}</strong> for urgent AC breakdowns, commercial AMC
-            inquiries, or scheduled maintenance across Vijayawada &amp; Andhra Pradesh.
+            Speak directly with <strong>{siteConfig.owner_name}</strong> for urgent AC breakdowns, commercial AMC
+            inquiries, or scheduled maintenance {siteConfig.coverage}.
           </p>
         </div>
       </section>
 
       <section className="py-14">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 grid gap-8 lg:grid-cols-12">
-          {/* Contact Details Cards */}
           <div className="lg:col-span-5 space-y-4">
             <div className="rounded-2xl border border-sky-100 bg-white p-6 shadow-xs space-y-5">
               <div className="flex items-start gap-3.5">
@@ -78,8 +79,8 @@ export default function ContactPage() {
                 </div>
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Business &amp; Owner</div>
-                  <div className="font-display text-lg font-bold text-brand-950">{BUSINESS_INFO.name}</div>
-                  <div className="text-sm text-slate-600">Owner: {BUSINESS_INFO.owner}</div>
+                  <div className="font-display text-lg font-bold text-brand-950">{siteConfig.business_name}</div>
+                  <div className="text-sm text-slate-600">Owner: {siteConfig.owner_name}</div>
                 </div>
               </div>
 
@@ -90,14 +91,14 @@ export default function ContactPage() {
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-400">24/7 Phone &amp; WhatsApp</div>
                   <a
-                    href={`tel:+91${BUSINESS_INFO.phone}`}
+                    href={`tel:+91${siteConfig.phone}`}
                     className="font-display text-lg font-bold text-brand-700 hover:underline"
                   >
-                    +91 {BUSINESS_INFO.phone}
+                    +91 {siteConfig.phone}
                   </a>
                   <div className="mt-1">
                     <a
-                      href={getWhatsAppUrl()}
+                      href={getWhatsAppUrl(undefined, siteConfig.phone)}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:underline"
@@ -115,10 +116,10 @@ export default function ContactPage() {
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Email</div>
                   <a
-                    href={`mailto:${BUSINESS_INFO.email}`}
+                    href={`mailto:${siteConfig.email}`}
                     className="text-sm font-bold text-brand-900 hover:underline break-all"
                   >
-                    {BUSINESS_INFO.email}
+                    {siteConfig.email}
                   </a>
                 </div>
               </div>
@@ -129,8 +130,8 @@ export default function ContactPage() {
                 </div>
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Workshop Address</div>
-                  <div className="text-sm font-semibold text-brand-950">{BUSINESS_INFO.fullAddress}</div>
-                  <div className="text-xs text-slate-500 mt-0.5">Coverage: {BUSINESS_INFO.coverage}</div>
+                  <div className="text-sm font-semibold text-brand-950">{siteConfig.full_address}</div>
+                  <div className="text-xs text-slate-500 mt-0.5">Coverage: {siteConfig.coverage}</div>
                 </div>
               </div>
 
@@ -143,14 +144,13 @@ export default function ContactPage() {
                   <div className="text-sm font-semibold text-brand-950">Open 24 Hours / 7 Days</div>
                   <div className="inline-flex items-center gap-1.5 text-xs text-slate-600 mt-0.5">
                     <CreditCard className="h-3.5 w-3.5 text-brand-600" />
-                    {BUSINESS_INFO.payment} (UPI ID: {BUSINESS_INFO.upiId})
+                    {BUSINESS_INFO.payment} (UPI ID: {siteConfig.upi_id})
                   </div>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Contact Form */}
           <div className="lg:col-span-7">
             <div className="rounded-2xl border border-sky-100 bg-white p-6 sm:p-8 shadow-sm">
               <h2 className="font-display text-2xl font-extrabold text-brand-950">Send Us a Message</h2>
@@ -162,14 +162,14 @@ export default function ContactPage() {
                 <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 flex items-start gap-3 text-emerald-800">
                   <CheckCircle2 className="h-5 w-5 shrink-0 mt-0.5" />
                   <div className="text-sm">
-                    <strong>Inquiry Received!</strong> Sai Ram’s team has logged your message and will contact you
-                    shortly.
+                    <strong>Inquiry Received!</strong> {siteConfig.owner_name}’s team has logged your message and will
+                    contact you shortly.
                   </div>
                 </div>
               )}
 
               {error && (
-                <div className="mt-5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+                <div className="mt-5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700" role="alert">
                   {error}
                 </div>
               )}
@@ -177,8 +177,11 @@ export default function ContactPage() {
               <form onSubmit={handleSubmit} className="mt-6 space-y-4">
                 <div className="grid sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Your Name *</label>
+                    <label htmlFor="contact-name" className="block text-xs font-bold text-slate-700 mb-1">
+                      Your Name *
+                    </label>
                     <input
+                      id="contact-name"
                       required
                       type="text"
                       value={form.name}
@@ -188,8 +191,11 @@ export default function ContactPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Phone Number *</label>
+                    <label htmlFor="contact-phone" className="block text-xs font-bold text-slate-700 mb-1">
+                      Phone Number *
+                    </label>
                     <input
+                      id="contact-phone"
                       required
                       type="tel"
                       value={form.phone}
@@ -202,8 +208,11 @@ export default function ContactPage() {
 
                 <div className="grid sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Email (Optional)</label>
+                    <label htmlFor="contact-email" className="block text-xs font-bold text-slate-700 mb-1">
+                      Email (Optional)
+                    </label>
                     <input
+                      id="contact-email"
                       type="email"
                       value={form.email}
                       onChange={(e) => setForm({ ...form, email: e.target.value })}
@@ -212,8 +221,11 @@ export default function ContactPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Area / City</label>
+                    <label htmlFor="contact-area" className="block text-xs font-bold text-slate-700 mb-1">
+                      Area / City
+                    </label>
                     <input
+                      id="contact-area"
                       type="text"
                       value={form.area}
                       onChange={(e) => setForm({ ...form, area: e.target.value })}
@@ -224,8 +236,11 @@ export default function ContactPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Subject *</label>
+                  <label htmlFor="contact-subject" className="block text-xs font-bold text-slate-700 mb-1">
+                    Subject *
+                  </label>
                   <input
+                    id="contact-subject"
                     required
                     type="text"
                     value={form.subject}
@@ -236,8 +251,11 @@ export default function ContactPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Message *</label>
+                  <label htmlFor="contact-message" className="block text-xs font-bold text-slate-700 mb-1">
+                    Message *
+                  </label>
                   <textarea
+                    id="contact-message"
                     required
                     rows={4}
                     value={form.message}

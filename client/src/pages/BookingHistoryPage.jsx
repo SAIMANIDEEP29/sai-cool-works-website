@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { CalendarCheck, History, MapPin, Wrench, XCircle, RefreshCw } from 'lucide-react';
+import { CalendarCheck, History, MapPin, Wrench, XCircle, RefreshCw, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { BOOKING_STATUS_COLORS } from '../data/businessData';
@@ -9,14 +9,17 @@ export default function BookingHistoryPage() {
   const { user, loading } = useAuth();
   const [bookings, setBookings] = useState([]);
   const [fetching, setFetching] = useState(true);
+  const [actionError, setActionError] = useState('');
   const [filter, setFilter] = useState('All');
 
   const loadBookings = async () => {
     setFetching(true);
+    setActionError('');
     try {
       const res = await apiRequest('/api/bookings/my');
       setBookings(res.bookings || []);
-    } catch {
+    } catch (err) {
+      setActionError(err.message || 'Unable to load bookings.');
       setBookings([]);
     } finally {
       setFetching(false);
@@ -35,11 +38,12 @@ export default function BookingHistoryPage() {
   }
 
   const handleCancel = async (id) => {
+    setActionError('');
     try {
       await apiRequest(`/api/bookings/${id}/cancel`, { method: 'PATCH' });
       loadBookings();
     } catch (err) {
-      alert(err.message);
+      setActionError(err.message || 'Unable to cancel booking.');
     }
   };
 
@@ -78,6 +82,7 @@ export default function BookingHistoryPage() {
         <div className="flex flex-wrap gap-2 mb-6">
           {['All', 'Pending', 'Confirmed', 'Technician Assigned', 'In Progress', 'Completed', 'Cancelled'].map((s) => (
             <button
+              type="button"
               key={s}
               onClick={() => setFilter(s)}
               className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
@@ -88,6 +93,12 @@ export default function BookingHistoryPage() {
             </button>
           ))}
         </div>
+
+        {actionError && (
+          <div className="mb-4 rounded-xl bg-rose-50 border border-rose-200 p-3 flex items-center gap-2 text-xs text-rose-700" role="alert">
+            <AlertCircle className="h-4 w-4 shrink-0" /> {actionError}
+          </div>
+        )}
 
         {fetching ? (
           <div className="rounded-2xl bg-white p-10 text-center text-sm text-slate-500 border border-sky-100">

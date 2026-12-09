@@ -14,16 +14,22 @@ import {
   Plus,
   AlertTriangle,
   IndianRupee,
-  X,
   Wrench,
   Settings,
   Edit3,
-  Send,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSiteConfig } from '../context/SiteConfigContext';
 import { apiRequest } from '../lib/api';
-import { AC_TYPES, BOOKING_STATUS_COLORS, SUPPORTED_BRANDS, TIME_SLOTS } from '../data/businessData';
+import { BOOKING_STATUS_COLORS, GALLERY_CATEGORIES } from '../data/businessData';
+import AdminSettingsTab from '../components/admin/AdminSettingsTab';
+import {
+  ConfirmDeleteModal,
+  EditBookingModal,
+  EditCustomerModal,
+  EditGalleryModal,
+  EditServiceModal,
+} from '../components/admin/AdminModals';
 
 const STATUS_OPTIONS = ['Pending', 'Confirmed', 'Technician Assigned', 'In Progress', 'Completed', 'Cancelled'];
 
@@ -41,10 +47,14 @@ export default function AdminDashboardPage() {
   const [messages, setMessages] = useState([]);
   const [gallery, setGallery] = useState([]);
   const [settingsForm, setSettingsForm] = useState(null);
+
   const [fetchError, setFetchError] = useState('');
+  const [actionBanner, setActionBanner] = useState({ type: '', text: '' });
+  const [pendingDelete, setPendingDelete] = useState(null);
 
   const [statusFilter, setStatusFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
 
   const [editingBooking, setEditingBooking] = useState(null);
   const [savingBooking, setSavingBooking] = useState(false);
@@ -68,13 +78,43 @@ export default function AdminDashboardPage() {
     image_url: '/images/hero-ac.jpg',
   });
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery), 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  const showBanner = (type, text) => {
+    setActionBanner({ type, text });
+  };
+
+  const loadBookings = useCallback(async () => {
+    try {
+      const res = await apiRequest(
+        `/api/admin/bookings?status=${encodeURIComponent(statusFilter)}&search=${encodeURIComponent(debouncedSearch)}`
+      );
+      setBookings(res.bookings || []);
+    } catch (err) {
+      showBanner('error', err.message || 'Failed to load bookings.');
+    }
+  }, [statusFilter, debouncedSearch]);
+
+  const loadNotifications = useCallback(async () => {
+    try {
+      const notifQuery = notifFilter !== 'all' ? `?type=${notifFilter}` : '';
+      const res = await apiRequest(`/api/admin/notifications${notifQuery}`);
+      setNotifications(res.notifications || []);
+    } catch (err) {
+      showBanner('error', err.message || 'Failed to load email logs.');
+    }
+  }, [notifFilter]);
+
   const loadAll = useCallback(async () => {
     setFetchError('');
     const notifQuery = notifFilter !== 'all' ? `?type=${notifFilter}` : '';
     const results = await Promise.allSettled([
       apiRequest('/api/admin/overview'),
       apiRequest(
-        `/api/admin/bookings?status=${encodeURIComponent(statusFilter)}&search=${encodeURIComponent(searchQuery)}`
+        `/api/admin/bookings?status=${encodeURIComponent(statusFilter)}&search=${encodeURIComponent(debouncedSearch)}`
       ),
       apiRequest('/api/admin/services'),
       apiRequest('/api/admin/customers'),
@@ -97,16 +137,32 @@ export default function AdminDashboardPage() {
     const failures = results.filter((r) => r.status === 'rejected');
     if (failures.length > 0) {
       setFetchError(
-        `Some admin endpoints failed (${failures[0].reason?.message || 'error'}). If you recently updated the app, stop the running server (Ctrl+C) and run "npm start" again.`
+        `Some admin endpoints failed (${failures[0].reason?.message || 'error'}). If you recently updated the app, restart the server (Ctrl+C then npm start).`
       );
     }
-  }, [statusFilter, searchQuery, notifFilter]);
+  }, [statusFilter, debouncedSearch, notifFilter]);
 
+  // Initial load & Refresh
   useEffect(() => {
     if (user?.role === 'admin') {
       loadAll();
     }
-  }, [user, loadAll]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
+
+  // Targeted refresh for booking search/filter
+  useEffect(() => {
+    if (user?.role === 'admin') {
+      loadBookings();
+    }
+  }, [user, loadBookings]);
+
+  // Targeted refresh for notification filter
+  useEffect(() => {
+    if (user?.role === 'admin') {
+      loadNotifications();
+    }
+  }, [user, loadNotifications]);
 
   if (loading) {
     return <div className="p-12 text-center text-sm text-slate-500">Loading admin console...</div>;
@@ -115,7 +171,6 @@ export default function AdminDashboardPage() {
     return <Navigate to="/login" replace />;
   }
 
-  // Booking Actions
   const handleSaveBooking = async (e) => {
     e.preventDefault();
     if (!editingBooking) return;
@@ -126,40 +181,13 @@ export default function AdminDashboardPage() {
         body: JSON.stringify(editingBooking),
       });
       setEditingBooking(null);
-      loadAll();
+      showBanner('success', 'Booking updated and email notifications dispatched.');
+      await loadAll();
     } catch (err) {
-      alert(err.message);
+      showBanner('error', err.message);
     } finally {
       setSavingBooking(false);
     }
-  };
-
-  const handleDeleteBooking = async (id) => {
-    if (!window.confirm('Delete this booking permanently?')) return;
-    await apiRequest(`/api/admin/bookings/${id}`, { method: 'DELETE' });
-    loadAll();
-  };
-
-  // Service Actions
-  const openNewServiceModal = () => {
-    setEditingService({
-      isNew: true,
-      name: '',
-      shortDesc: '',
-      startingPrice: 499,
-      turnaround: '24/7 Available',
-      image: '/images/hero-ac.jpg',
-      highlightsText: '',
-      isActive: true,
-    });
-  };
-
-  const openEditServiceModal = (svc) => {
-    setEditingService({
-      ...svc,
-      isNew: false,
-      highlightsText: (svc.highlights || []).join('\n'),
-    });
   };
 
   const handleSaveService = async (e) => {
@@ -170,7 +198,7 @@ export default function AdminDashboardPage() {
       const payload = {
         name: editingService.name,
         shortDesc: editingService.shortDesc,
-        startingPrice: Number(editingService.startingPrice) || 499,
+        startingPrice: Number(editingService.startingPrice),
         turnaround: editingService.turnaround,
         image: editingService.image,
         highlights: editingService.highlightsText
@@ -185,23 +213,16 @@ export default function AdminDashboardPage() {
         await apiRequest(`/api/admin/services/${editingService.dbId}`, { method: 'PUT', body: JSON.stringify(payload) });
       }
       setEditingService(null);
+      showBanner('success', 'AC service saved and published live.');
       await loadAll();
       await refreshSiteData();
     } catch (err) {
-      alert(err.message);
+      showBanner('error', err.message);
     } finally {
       setSavingService(false);
     }
   };
 
-  const handleDeleteService = async (dbId) => {
-    if (!window.confirm('Delete this AC service from website?')) return;
-    await apiRequest(`/api/admin/services/${dbId}`, { method: 'DELETE' });
-    await loadAll();
-    await refreshSiteData();
-  };
-
-  // Settings & SMTP Actions
   const handleSaveSettings = async (e) => {
     e.preventDefault();
     setSavingSettings(true);
@@ -216,7 +237,7 @@ export default function AdminDashboardPage() {
       await refreshSiteData();
       await loadAll();
     } catch (err) {
-      alert(err.message);
+      showBanner('error', err.message);
     } finally {
       setSavingSettings(false);
     }
@@ -229,88 +250,96 @@ export default function AdminDashboardPage() {
         method: 'POST',
         body: JSON.stringify({ testCustomerEmail: testCustomerEmail || user.email }),
       });
-      setTestEmailStatus(
-        `Admin Alert: ${res.adminTest?.status} | Customer Alert: ${res.custTest?.status || 'skipped'}`
-      );
-      loadAll();
+      setTestEmailStatus(`Admin Alert: ${res.adminTest?.status} | Customer Alert: ${res.custTest?.status || 'skipped'}`);
+      await loadNotifications();
     } catch (err) {
       setTestEmailStatus(`Error: ${err.message}`);
     }
   };
 
-  // Customer Actions
   const handleSaveCustomer = async (e) => {
     e.preventDefault();
     if (!editingCustomer) return;
-    await apiRequest(`/api/admin/customers/${editingCustomer.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(editingCustomer),
-    });
-    setEditingCustomer(null);
-    loadAll();
-  };
-
-  const handleDeleteCustomer = async (id) => {
-    if (!window.confirm('Remove this user account?')) return;
     try {
-      await apiRequest(`/api/admin/customers/${id}`, { method: 'DELETE' });
-      loadAll();
+      await apiRequest(`/api/admin/customers/${editingCustomer.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(editingCustomer),
+      });
+      setEditingCustomer(null);
+      showBanner('success', 'User account updated.');
+      await loadAll();
     } catch (err) {
-      alert(err.message);
+      showBanner('error', err.message);
     }
   };
 
-  // Gallery Actions
   const handleAddGallery = async (e) => {
     e.preventDefault();
-    await apiRequest('/api/admin/gallery', {
-      method: 'POST',
-      body: JSON.stringify(newGallery),
-    });
-    setNewGallery({
-      title: '',
-      category: 'Repair',
-      location: 'Patamata, Vijayawada',
-      description: '',
-      image_url: '/images/hero-ac.jpg',
-    });
-    loadAll();
+    try {
+      await apiRequest('/api/admin/gallery', {
+        method: 'POST',
+        body: JSON.stringify(newGallery),
+      });
+      setNewGallery({
+        title: '',
+        category: 'Repair',
+        location: 'Patamata, Vijayawada',
+        description: '',
+        image_url: '/images/hero-ac.jpg',
+      });
+      showBanner('success', 'Gallery item published.');
+      await loadAll();
+    } catch (err) {
+      showBanner('error', err.message);
+    }
   };
 
   const handleSaveGalleryEdit = async (e) => {
     e.preventDefault();
     if (!editingGallery) return;
-    await apiRequest(`/api/admin/gallery/${editingGallery.id}`, {
-      method: 'PUT',
-      body: JSON.stringify(editingGallery),
-    });
-    setEditingGallery(null);
-    loadAll();
+    try {
+      await apiRequest(`/api/admin/gallery/${editingGallery.id}`, {
+        method: 'PUT',
+        body: JSON.stringify(editingGallery),
+      });
+      setEditingGallery(null);
+      showBanner('success', 'Gallery item updated.');
+      await loadAll();
+    } catch (err) {
+      showBanner('error', err.message);
+    }
   };
 
-  const handleDeleteGallery = async (id) => {
-    await apiRequest(`/api/admin/gallery/${id}`, { method: 'DELETE' });
-    loadAll();
-  };
-
-  // Messages Actions
   const handleMarkMessageReplied = async (id) => {
-    await apiRequest(`/api/admin/messages/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: 'Replied' }),
-    });
-    loadAll();
+    try {
+      await apiRequest(`/api/admin/messages/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'Replied' }),
+      });
+      showBanner('success', 'Inquiry marked as replied.');
+      await loadAll();
+    } catch (err) {
+      showBanner('error', err.message);
+    }
   };
 
-  const handleDeleteMessage = async (id) => {
-    await apiRequest(`/api/admin/messages/${id}`, { method: 'DELETE' });
-    loadAll();
+  const executePendingDelete = async () => {
+    if (!pendingDelete) return;
+    const { endpoint, successText, refreshSite } = pendingDelete;
+    setPendingDelete(null);
+    try {
+      await apiRequest(endpoint, { method: 'DELETE' });
+      showBanner('success', successText);
+      await loadAll();
+      if (refreshSite) await refreshSiteData();
+    } catch (err) {
+      showBanner('error', err.message);
+    }
   };
 
   return (
     <div className="bg-slate-50 min-h-screen py-8">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 space-y-6">
-        {/* Top Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-900 to-brand-600 text-white shadow-md">
@@ -327,6 +356,7 @@ export default function AdminDashboardPage() {
           </div>
 
           <button
+            type="button"
             onClick={loadAll}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer self-start"
           >
@@ -335,13 +365,32 @@ export default function AdminDashboardPage() {
         </div>
 
         {fetchError && (
-          <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs font-semibold text-amber-900 flex items-center gap-2.5">
+          <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs font-semibold text-amber-900 flex items-center gap-2.5" role="alert">
             <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0" />
             <span>{fetchError}</span>
           </div>
         )}
 
-        {/* KPI Cards */}
+        {actionBanner.text && (
+          <div
+            role="status"
+            className={`rounded-2xl border p-3.5 text-xs font-bold flex items-center justify-between gap-2 ${
+              actionBanner.type === 'error'
+                ? 'border-rose-200 bg-rose-50 text-rose-700'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            <span>{actionBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setActionBanner({ type: '', text: '' })}
+              className="underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {stats && (
           <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
             <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-2xs">
@@ -350,23 +399,18 @@ export default function AdminDashboardPage() {
               </div>
               <div className="mt-2 font-display text-2xl font-extrabold text-brand-950">{stats.totalBookings}</div>
             </div>
-
             <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-2xs">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                 Active Queue <AlertTriangle className="h-4 w-4 text-amber-500" />
               </div>
               <div className="mt-2 font-display text-2xl font-extrabold text-amber-600">{stats.pendingBookings}</div>
             </div>
-
             <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-2xs">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                 Completed <CheckCircle2 className="h-4 w-4 text-emerald-600" />
               </div>
-              <div className="mt-2 font-display text-2xl font-extrabold text-emerald-700">
-                {stats.completedBookings}
-              </div>
+              <div className="mt-2 font-display text-2xl font-extrabold text-emerald-700">{stats.completedBookings}</div>
             </div>
-
             <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-2xs">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                 Est. Revenue <IndianRupee className="h-4 w-4 text-brand-600" />
@@ -375,14 +419,12 @@ export default function AdminDashboardPage() {
                 ₹{stats.estimatedRevenue.toLocaleString('en-IN')}
               </div>
             </div>
-
             <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-2xs">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                 Services Listed <Wrench className="h-4 w-4 text-brand-600" />
               </div>
               <div className="mt-2 font-display text-2xl font-extrabold text-brand-950">{stats.totalServices}</div>
             </div>
-
             <div className="rounded-2xl border border-sky-100 bg-white p-4 shadow-2xs">
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                 Email Alerts <Mail className="h-4 w-4 text-brand-600" />
@@ -392,7 +434,6 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* Navigation Tabs */}
         <div className="flex flex-wrap gap-2 border-b border-sky-100 pb-3">
           {[
             { id: 'bookings', label: `Bookings (${bookings.length})`, icon: CalendarClock },
@@ -406,6 +447,7 @@ export default function AdminDashboardPage() {
             const Icon = item.icon;
             return (
               <button
+                type="button"
                 key={item.id}
                 onClick={() => setTab(item.id)}
                 className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
@@ -421,7 +463,6 @@ export default function AdminDashboardPage() {
           })}
         </div>
 
-        {/* TAB 1: BOOKINGS */}
         {tab === 'bookings' && (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row gap-3 justify-between">
@@ -429,6 +470,7 @@ export default function AdminDashboardPage() {
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
+                  aria-label="Search bookings"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search booking code, customer, phone, area..."
@@ -439,6 +481,7 @@ export default function AdminDashboardPage() {
               <div className="flex flex-wrap gap-1.5">
                 {['All', ...STATUS_OPTIONS].map((s) => (
                   <button
+                    type="button"
                     key={s}
                     onClick={() => setStatusFilter(s)}
                     className={`rounded-full px-3 py-1.5 text-xs font-bold cursor-pointer ${
@@ -483,18 +526,12 @@ export default function AdminDashboardPage() {
                         </div>
                       </td>
                       <td className="px-4 py-3.5 align-top">
-                        <div className="font-semibold text-slate-800">
-                          {b.area}, {b.city}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {b.preferred_date} • {b.preferred_slot}
-                        </div>
+                        <div className="font-semibold text-slate-800">{b.area}, {b.city}</div>
+                        <div className="text-[11px] text-slate-500">{b.preferred_date} • {b.preferred_slot}</div>
                       </td>
                       <td className="px-4 py-3.5 align-top">
                         <div className="font-bold text-slate-900">₹{b.estimated_amount}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {b.payment_method} ({b.payment_status})
-                        </div>
+                        <div className="text-[11px] text-slate-500">{b.payment_method} ({b.payment_status})</div>
                       </td>
                       <td className="px-4 py-3.5 align-top">
                         <span
@@ -504,21 +541,27 @@ export default function AdminDashboardPage() {
                         >
                           {b.status}
                         </span>
-                        <div className="text-[11px] text-slate-500 mt-1">
-                          {b.assigned_technician || 'Unassigned'}
-                        </div>
+                        <div className="text-[11px] text-slate-500 mt-1">{b.assigned_technician || 'Unassigned'}</div>
                       </td>
                       <td className="px-4 py-3.5 align-top text-right space-x-1.5 whitespace-nowrap">
                         <button
+                          type="button"
                           onClick={() => setEditingBooking({ ...b })}
                           className="rounded-lg bg-brand-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-800 cursor-pointer"
                         >
                           Edit
                         </button>
                         <button
-                          onClick={() => handleDeleteBooking(b.id)}
+                          type="button"
+                          aria-label={`Delete booking ${b.booking_code}`}
+                          onClick={() =>
+                            setPendingDelete({
+                              endpoint: `/api/admin/bookings/${b.id}`,
+                              message: `Permanently delete booking ${b.booking_code} for ${b.customer_name}?`,
+                              successText: `Deleted booking ${b.booking_code}.`,
+                            })
+                          }
                           className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                          title="Delete booking"
                         >
                           <Trash2 className="h-3.5 w-3.5 inline" />
                         </button>
@@ -538,7 +581,6 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* TAB 2: SERVICES CMS */}
         {tab === 'services' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -549,7 +591,19 @@ export default function AdminDashboardPage() {
                 </p>
               </div>
               <button
-                onClick={openNewServiceModal}
+                type="button"
+                onClick={() =>
+                  setEditingService({
+                    isNew: true,
+                    name: '',
+                    shortDesc: '',
+                    startingPrice: 499,
+                    turnaround: '24/7 Available',
+                    image: '/images/hero-ac.jpg',
+                    highlightsText: '',
+                    isActive: true,
+                  })
+                }
                 className="inline-flex items-center gap-1.5 rounded-xl bg-brand-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-brand-800 cursor-pointer"
               >
                 <Plus className="h-4 w-4" /> Add New Service
@@ -583,13 +637,29 @@ export default function AdminDashboardPage() {
                   </div>
                   <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
                     <button
-                      onClick={() => openEditServiceModal(svc)}
+                      type="button"
+                      onClick={() =>
+                        setEditingService({
+                          ...svc,
+                          isNew: false,
+                          highlightsText: (svc.highlights || []).join('\n'),
+                        })
+                      }
                       className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-3 py-1.5 text-xs font-bold text-brand-900 hover:bg-brand-100 cursor-pointer"
                     >
                       <Edit3 className="h-3.5 w-3.5" /> Edit
                     </button>
                     <button
-                      onClick={() => handleDeleteService(svc.dbId)}
+                      type="button"
+                      aria-label={`Delete service ${svc.name}`}
+                      onClick={() =>
+                        setPendingDelete({
+                          endpoint: `/api/admin/services/${svc.dbId}`,
+                          message: `Delete AC service "${svc.name}" from the website?`,
+                          successText: `Removed service "${svc.name}".`,
+                          refreshSite: true,
+                        })
+                      }
                       className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -601,204 +671,20 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* TAB 3: SITE & EMAIL SETTINGS */}
-        {tab === 'settings' && !settingsForm && (
-          <div className="rounded-2xl border border-sky-100 bg-white p-8 text-center text-sm text-slate-600">
-            Loading site &amp; email settings... If this stays blank, please restart the backend server (<code className="bg-slate-100 px-1.5 py-0.5 rounded">npm start</code>) and click Refresh Data.
-          </div>
-        )}
-        {tab === 'settings' && settingsForm && (
-          <div className="grid gap-6 lg:grid-cols-12">
-            <form
-              onSubmit={handleSaveSettings}
-              className="lg:col-span-8 rounded-2xl border border-sky-100 bg-white p-6 space-y-5 shadow-2xs"
-            >
-              <div>
-                <h2 className="font-display text-lg font-bold text-brand-950">Business Profile &amp; Website Copy</h2>
-                <p className="text-xs text-slate-500">
-                  Changes made here update the Home hero, Booking page, Contact details, and Email notifications live.
-                </p>
-              </div>
-
-              {settingsSavedMsg && (
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs font-bold text-emerald-700">
-                  {settingsSavedMsg}
-                </div>
-              )}
-
-              <div className="grid sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Business Name</label>
-                  <input
-                    type="text"
-                    value={settingsForm.business_name}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, business_name: e.target.value })}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Owner Name</label>
-                  <input
-                    type="text"
-                    value={settingsForm.owner_name}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, owner_name: e.target.value })}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Phone / WhatsApp</label>
-                  <input
-                    type="text"
-                    value={settingsForm.phone}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, phone: e.target.value })}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Admin Notification Email</label>
-                  <input
-                    type="email"
-                    value={settingsForm.email}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, email: e.target.value })}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Short Location</label>
-                  <input
-                    type="text"
-                    value={settingsForm.location}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, location: e.target.value })}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">UPI ID</label>
-                  <input
-                    type="text"
-                    value={settingsForm.upi_id}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, upi_id: e.target.value })}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Homepage Hero Title</label>
-                <input
-                  type="text"
-                  value={settingsForm.hero_title}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, hero_title: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Homepage Hero Subtitle</label>
-                <textarea
-                  rows={2}
-                  value={settingsForm.hero_subtitle}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, hero_subtitle: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-
-              <div className="pt-4 border-t border-slate-100 space-y-4">
-                <div>
-                  <h3 className="font-display text-base font-bold text-brand-950">
-                    Live SMTP Email Configuration (For Both Admin &amp; Customer Emails)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Enter your Gmail address &amp; 16-character Gmail App Password to send real emails to both customers
-                    and {settingsForm.email}.
-                  </p>
-                </div>
-
-                <div className="grid sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">SMTP Host</label>
-                    <input
-                      type="text"
-                      value={settingsForm.smtp_host}
-                      onChange={(e) => setSettingsForm({ ...settingsForm, smtp_host: e.target.value })}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">SMTP Port</label>
-                    <input
-                      type="text"
-                      value={settingsForm.smtp_port}
-                      onChange={(e) => setSettingsForm({ ...settingsForm, smtp_port: e.target.value })}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">SMTP Email (e.g. Gmail)</label>
-                    <input
-                      type="email"
-                      value={settingsForm.smtp_user}
-                      onChange={(e) => setSettingsForm({ ...settingsForm, smtp_user: e.target.value })}
-                      placeholder="Pagadalasairam013@gmail.com"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">SMTP App Password</label>
-                    <input
-                      type="password"
-                      value={settingsForm.smtp_pass}
-                      onChange={(e) => setSettingsForm({ ...settingsForm, smtp_pass: e.target.value })}
-                      placeholder="16-char Gmail App Password"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={savingSettings}
-                className="rounded-xl bg-brand-900 px-6 py-3 text-sm font-bold text-white hover:bg-brand-800 cursor-pointer"
-              >
-                {savingSettings ? 'Saving Settings...' : 'Save All Site & Email Settings'}
-              </button>
-            </form>
-
-            <div className="lg:col-span-4 space-y-4">
-              <div className="rounded-2xl border border-sky-100 bg-white p-5 space-y-4 shadow-2xs">
-                <h3 className="font-display font-bold text-brand-950 flex items-center gap-2">
-                  <Send className="h-4 w-4 text-brand-600" /> Test Dual Email Alerts
-                </h3>
-                <p className="text-xs text-slate-600">
-                  Triggers a test booking confirmation to a customer email AND an admin alert to{' '}
-                  <strong>{settingsForm.email}</strong>.
-                </p>
-                <input
-                  type="email"
-                  value={testCustomerEmail}
-                  onChange={(e) => setTestCustomerEmail(e.target.value)}
-                  placeholder="Test customer email (optional)"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={handleSendTestEmail}
-                  className="w-full rounded-xl bg-brand-700 py-2.5 text-xs font-bold text-white hover:bg-brand-800 cursor-pointer"
-                >
-                  Send Test Admin &amp; Customer Emails
-                </button>
-                {testEmailStatus && (
-                  <div className="rounded-xl bg-brand-50 border border-sky-200 p-3 text-xs text-brand-900">
-                    {testEmailStatus}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+        {tab === 'settings' && (
+          <AdminSettingsTab
+            settingsForm={settingsForm}
+            setSettingsForm={setSettingsForm}
+            savingSettings={savingSettings}
+            settingsSavedMsg={settingsSavedMsg}
+            onSaveSettings={handleSaveSettings}
+            testCustomerEmail={testCustomerEmail}
+            setTestCustomerEmail={setTestCustomerEmail}
+            testEmailStatus={testEmailStatus}
+            onSendTestEmail={handleSendTestEmail}
+          />
         )}
 
-        {/* TAB 4: EMAIL NOTIFICATIONS */}
         {tab === 'notifications' && (
           <div className="space-y-4">
             <div className="rounded-2xl border border-sky-200 bg-sky-50 p-4 text-xs text-brand-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -808,11 +694,11 @@ export default function AdminDashboardPage() {
                   <span className="text-emerald-700 font-bold">SMTP Live Delivery Active (Admin + Customer)</span>
                 ) : (
                   <span>
-                    Simulated Queue Logged — configure Gmail App Password in the{' '}
-                    <button onClick={() => setTab('settings')} className="underline font-bold cursor-pointer">
+                    Simulated Queue Logged — configure Gmail App Password in{' '}
+                    <button type="button" onClick={() => setTab('settings')} className="underline font-bold cursor-pointer">
                       Site &amp; Email Settings
                     </button>{' '}
-                    tab to deliver real emails to both customers and <strong>Pagadalasairam013@gmail.com</strong>.
+                    to deliver real emails to both customers and <strong>Pagadalasairam013@gmail.com</strong>.
                   </span>
                 )}
               </div>
@@ -823,6 +709,7 @@ export default function AdminDashboardPage() {
                   { id: 'customer', label: 'Customer Emails' },
                 ].map((f) => (
                   <button
+                    type="button"
                     key={f.id}
                     onClick={() => setNotifFilter(f.id)}
                     className={`rounded-full px-3 py-1 text-[11px] font-bold cursor-pointer ${
@@ -875,7 +762,6 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* TAB 5: CUSTOMERS & USERS */}
         {tab === 'customers' && (
           <div className="overflow-x-auto rounded-2xl border border-sky-100 bg-white shadow-xs">
             <table className="w-full text-left text-xs">
@@ -911,6 +797,7 @@ export default function AdminDashboardPage() {
                     <td className="px-4 py-3 font-bold text-brand-700">{c.booking_count}</td>
                     <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
                       <button
+                        type="button"
                         onClick={() => setEditingCustomer({ ...c })}
                         className="rounded-lg bg-brand-50 px-2.5 py-1 text-[11px] font-bold text-brand-900 hover:bg-brand-100 cursor-pointer"
                       >
@@ -918,7 +805,15 @@ export default function AdminDashboardPage() {
                       </button>
                       {c.id !== user.id && (
                         <button
-                          onClick={() => handleDeleteCustomer(c.id)}
+                          type="button"
+                          aria-label={`Delete user ${c.email}`}
+                          onClick={() =>
+                            setPendingDelete({
+                              endpoint: `/api/admin/customers/${c.id}`,
+                              message: `Remove user account ${c.name} (${c.email})?`,
+                              successText: `Removed user ${c.email}.`,
+                            })
+                          }
                           className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5 inline" />
@@ -932,7 +827,6 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* TAB 6: GALLERY MANAGER */}
         {tab === 'gallery' && (
           <div className="grid gap-6 lg:grid-cols-12">
             <form
@@ -945,29 +839,33 @@ export default function AdminDashboardPage() {
               <input
                 required
                 type="text"
+                aria-label="Gallery project title"
                 value={newGallery.title}
                 onChange={(e) => setNewGallery({ ...newGallery, title: e.target.value })}
                 placeholder="Project Title"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
               />
               <select
+                aria-label="Gallery project category"
                 value={newGallery.category}
                 onChange={(e) => setNewGallery({ ...newGallery, category: e.target.value })}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
               >
-                {['Installation', 'Servicing', 'Gas Filling', 'Board Repair', 'Repair'].map((c) => (
+                {GALLERY_CATEGORIES.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
               <input
                 required
                 type="text"
+                aria-label="Gallery project location"
                 value={newGallery.location}
                 onChange={(e) => setNewGallery({ ...newGallery, location: e.target.value })}
                 placeholder="Location (e.g., Vijayawada)"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
               />
               <select
+                aria-label="Gallery image"
                 value={newGallery.image_url}
                 onChange={(e) => setNewGallery({ ...newGallery, image_url: e.target.value })}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
@@ -980,6 +878,7 @@ export default function AdminDashboardPage() {
               <textarea
                 required
                 rows={3}
+                aria-label="Gallery project description"
                 value={newGallery.description}
                 onChange={(e) => setNewGallery({ ...newGallery, description: e.target.value })}
                 placeholder="Brief work description..."
@@ -996,7 +895,7 @@ export default function AdminDashboardPage() {
             <div className="lg:col-span-8 grid sm:grid-cols-2 gap-4">
               {gallery.map((g) => (
                 <div key={g.id} className="rounded-2xl border border-sky-100 bg-white overflow-hidden shadow-2xs">
-                  <img src={g.image_url} alt={g.title} className="h-36 w-full object-cover" />
+                  <img src={g.image_url} alt={g.title} loading="lazy" className="h-36 w-full object-cover" />
                   <div className="p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-[11px] font-bold text-brand-800">
@@ -1004,16 +903,24 @@ export default function AdminDashboardPage() {
                       </span>
                       <div className="flex items-center gap-1">
                         <button
+                          type="button"
+                          aria-label={`Edit gallery item ${g.title}`}
                           onClick={() => setEditingGallery({ ...g })}
                           className="text-brand-700 hover:text-brand-950 p-1 cursor-pointer"
-                          title="Edit gallery item"
                         >
                           <Edit3 className="h-4 w-4" />
                         </button>
                         <button
-                          onClick={() => handleDeleteGallery(g.id)}
+                          type="button"
+                          aria-label={`Delete gallery item ${g.title}`}
+                          onClick={() =>
+                            setPendingDelete({
+                              endpoint: `/api/admin/gallery/${g.id}`,
+                              message: `Delete gallery item "${g.title}"?`,
+                              successText: 'Gallery item removed.',
+                            })
+                          }
                           className="text-rose-600 hover:text-rose-800 p-1 cursor-pointer"
-                          title="Delete gallery item"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -1029,7 +936,6 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* TAB 7: CONTACT INQUIRIES */}
         {tab === 'messages' && (
           <div className="space-y-3">
             {messages.map((m) => (
@@ -1058,6 +964,7 @@ export default function AdminDashboardPage() {
                 <div className="flex items-center gap-2 shrink-0">
                   {m.status === 'Unread' && (
                     <button
+                      type="button"
                       onClick={() => handleMarkMessageReplied(m.id)}
                       className="rounded-xl bg-brand-900 px-4 py-2 text-xs font-bold text-white cursor-pointer"
                     >
@@ -1065,7 +972,15 @@ export default function AdminDashboardPage() {
                     </button>
                   )}
                   <button
-                    onClick={() => handleDeleteMessage(m.id)}
+                    type="button"
+                    aria-label={`Delete message ${m.subject}`}
+                    onClick={() =>
+                      setPendingDelete({
+                        endpoint: `/api/admin/messages/${m.id}`,
+                        message: `Delete contact inquiry from ${m.name}?`,
+                        successText: 'Contact inquiry deleted.',
+                      })
+                    }
                     className="rounded-xl border border-rose-200 bg-rose-50 p-2 text-rose-700 cursor-pointer"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -1077,452 +992,42 @@ export default function AdminDashboardPage() {
         )}
       </div>
 
-      {/* Modal: Full Edit Booking */}
-      {editingBooking && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <form
-            onSubmit={handleSaveBooking}
-            className="w-full max-w-2xl rounded-3xl bg-white p-6 shadow-2xl space-y-4 border border-sky-100 my-8"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <div className="font-mono text-xs font-bold text-brand-600">{editingBooking.booking_code}</div>
-                <h3 className="font-display text-lg font-extrabold text-brand-950">
-                  Edit Booking Details
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingBooking(null)}
-                className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      <EditBookingModal
+        booking={editingBooking}
+        setBooking={setEditingBooking}
+        servicesList={servicesList}
+        saving={savingBooking}
+        onSubmit={handleSaveBooking}
+        onClose={() => setEditingBooking(null)}
+      />
 
-            <div className="grid sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Customer Name</label>
-                <input
-                  type="text"
-                  value={editingBooking.customer_name}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, customer_name: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Phone</label>
-                <input
-                  type="text"
-                  value={editingBooking.customer_phone}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, customer_phone: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Customer Email</label>
-                <input
-                  type="email"
-                  value={editingBooking.customer_email}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, customer_email: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
+      <EditServiceModal
+        service={editingService}
+        setService={setEditingService}
+        saving={savingService}
+        onSubmit={handleSaveService}
+        onClose={() => setEditingService(null)}
+      />
 
-            <div className="grid sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Service Type</label>
-                <select
-                  value={editingBooking.service_type}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, service_type: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                >
-                  {servicesList.map((s) => (
-                    <option key={s.id} value={s.name}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">AC Type</label>
-                <select
-                  value={editingBooking.ac_type}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, ac_type: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                >
-                  {AC_TYPES.map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Brand</label>
-                <select
-                  value={editingBooking.brand}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, brand: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                >
-                  {SUPPORTED_BRANDS.map((b) => (
-                    <option key={b} value={b}>{b}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
+      <EditCustomerModal
+        customer={editingCustomer}
+        setCustomer={setEditingCustomer}
+        onSubmit={handleSaveCustomer}
+        onClose={() => setEditingCustomer(null)}
+      />
 
-            <div className="grid sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Preferred Date</label>
-                <input
-                  type="date"
-                  value={editingBooking.preferred_date}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, preferred_date: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Time Slot</label>
-                <select
-                  value={editingBooking.preferred_slot}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, preferred_slot: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                >
-                  {TIME_SLOTS.map((slot) => (
-                    <option key={slot} value={slot}>{slot}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Amount (₹)</label>
-                <input
-                  type="number"
-                  value={editingBooking.estimated_amount}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, estimated_amount: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
+      <EditGalleryModal
+        galleryItem={editingGallery}
+        setGalleryItem={setEditingGallery}
+        onSubmit={handleSaveGalleryEdit}
+        onClose={() => setEditingGallery(null)}
+      />
 
-            <div className="grid sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Booking Status</label>
-                <select
-                  value={editingBooking.status}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, status: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                >
-                  {STATUS_OPTIONS.map((s) => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Payment Status</label>
-                <select
-                  value={editingBooking.payment_status}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, payment_status: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                >
-                  <option value="Pending">Pending</option>
-                  <option value="Paid">Paid</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Assigned Technician</label>
-                <input
-                  type="text"
-                  value={editingBooking.assigned_technician || ''}
-                  onChange={(e) => setEditingBooking({ ...editingBooking, assigned_technician: e.target.value })}
-                  placeholder="e.g., Sai Ram / Mahesh"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Admin / Technician Notes</label>
-              <textarea
-                rows={2}
-                value={editingBooking.admin_notes || ''}
-                onChange={(e) => setEditingBooking({ ...editingBooking, admin_notes: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-              />
-            </div>
-
-            <p className="text-[11px] text-slate-500">
-              Updating status, technician, or schedule automatically notifies both the customer and admin by email.
-            </p>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingBooking(null)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingBooking}
-                className="rounded-xl bg-brand-900 px-5 py-2 text-xs font-bold text-white cursor-pointer"
-              >
-                {savingBooking ? 'Saving...' : 'Save & Notify Both'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Modal: Add / Edit Service */}
-      {editingService && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <form
-            onSubmit={handleSaveService}
-            className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl space-y-4 border border-sky-100"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="font-display text-lg font-extrabold text-brand-950">
-                {editingService.isNew ? 'Add New AC Service' : `Edit Service: ${editingService.name}`}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingService(null)}
-                className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Service Name *</label>
-                <input
-                  required
-                  type="text"
-                  value={editingService.name}
-                  onChange={(e) => setEditingService({ ...editingService, name: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Starting Price (₹) *</label>
-                <input
-                  required
-                  type="number"
-                  value={editingService.startingPrice}
-                  onChange={(e) => setEditingService({ ...editingService, startingPrice: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Turnaround / Availability</label>
-                <input
-                  type="text"
-                  value={editingService.turnaround}
-                  onChange={(e) => setEditingService({ ...editingService, turnaround: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Image</label>
-                <select
-                  value={editingService.image}
-                  onChange={(e) => setEditingService({ ...editingService, image: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                >
-                  <option value="/images/hero-ac.jpg">AC Service Photo</option>
-                  <option value="/images/gallery-install.jpg">AC Installation Photo</option>
-                  <option value="/images/gallery-servicing.jpg">Foam-Jet Servicing Photo</option>
-                  <option value="/images/gallery-gas-pcb.jpg">Gas &amp; PCB Photo</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Short Description *</label>
-              <textarea
-                required
-                rows={2}
-                value={editingService.shortDesc}
-                onChange={(e) => setEditingService({ ...editingService, shortDesc: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Checklist Highlights (1 per line)</label>
-              <textarea
-                rows={4}
-                value={editingService.highlightsText}
-                onChange={(e) => setEditingService({ ...editingService, highlightsText: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
-              />
-            </div>
-
-            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700">
-              <input
-                type="checkbox"
-                checked={editingService.isActive}
-                onChange={(e) => setEditingService({ ...editingService, isActive: e.target.checked })}
-              />
-              Visible to customers on website
-            </label>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingService(null)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingService}
-                className="rounded-xl bg-brand-900 px-5 py-2 text-xs font-bold text-white cursor-pointer"
-              >
-                {savingService ? 'Saving...' : 'Save Service'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Modal: Edit Customer */}
-      {editingCustomer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <form
-            onSubmit={handleSaveCustomer}
-            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-4 border border-sky-100"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="font-display text-lg font-extrabold text-brand-950">Edit User Account</h3>
-              <button
-                type="button"
-                onClick={() => setEditingCustomer(null)}
-                className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <input
-              required
-              type="text"
-              value={editingCustomer.name}
-              onChange={(e) => setEditingCustomer({ ...editingCustomer, name: e.target.value })}
-              placeholder="Name"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <input
-              required
-              type="text"
-              value={editingCustomer.phone}
-              onChange={(e) => setEditingCustomer({ ...editingCustomer, phone: e.target.value })}
-              placeholder="Phone"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <input
-              type="text"
-              value={editingCustomer.city}
-              onChange={(e) => setEditingCustomer({ ...editingCustomer, city: e.target.value })}
-              placeholder="City"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <input
-              type="text"
-              value={editingCustomer.address}
-              onChange={(e) => setEditingCustomer({ ...editingCustomer, address: e.target.value })}
-              placeholder="Address"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <select
-              value={editingCustomer.role}
-              onChange={(e) => setEditingCustomer({ ...editingCustomer, role: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="customer">Customer</option>
-              <option value="admin">Admin</option>
-            </select>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingCustomer(null)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button type="submit" className="rounded-xl bg-brand-900 px-5 py-2 text-xs font-bold text-white cursor-pointer">
-                Save User
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Modal: Edit Gallery */}
-      {editingGallery && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <form
-            onSubmit={handleSaveGalleryEdit}
-            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-4 border border-sky-100"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="font-display text-lg font-extrabold text-brand-950">Edit Gallery Item</h3>
-              <button
-                type="button"
-                onClick={() => setEditingGallery(null)}
-                className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <input
-              required
-              type="text"
-              value={editingGallery.title}
-              onChange={(e) => setEditingGallery({ ...editingGallery, title: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <select
-              value={editingGallery.category}
-              onChange={(e) => setEditingGallery({ ...editingGallery, category: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            >
-              {['Installation', 'Servicing', 'Gas Filling', 'Board Repair', 'Repair'].map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-            <input
-              required
-              type="text"
-              value={editingGallery.location}
-              onChange={(e) => setEditingGallery({ ...editingGallery, location: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <textarea
-              required
-              rows={3}
-              value={editingGallery.description}
-              onChange={(e) => setEditingGallery({ ...editingGallery, description: e.target.value })}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingGallery(null)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button type="submit" className="rounded-xl bg-brand-900 px-5 py-2 text-xs font-bold text-white cursor-pointer">
-                Save Changes
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <ConfirmDeleteModal
+        pendingDelete={pendingDelete}
+        onConfirm={executePendingDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { apiRequest, getStoredToken, setStoredToken } from '../lib/api';
+import { apiRequest } from '../lib/api';
 
 const AuthContext = createContext(null);
 
@@ -8,17 +8,10 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   const loadUser = useCallback(async () => {
-    const token = getStoredToken();
-    if (!token) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
     try {
       const data = await apiRequest('/api/auth/me');
       setUser(data.user);
     } catch {
-      setStoredToken(null);
       setUser(null);
     } finally {
       setLoading(false);
@@ -34,7 +27,6 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
-    setStoredToken(data.token);
     setUser(data.user);
     return data.user;
   };
@@ -44,7 +36,6 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    setStoredToken(data.token);
     setUser(data.user);
     return data.user;
   };
@@ -58,8 +49,12 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
-  const logout = () => {
-    setStoredToken(null);
+  const logout = async () => {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local user state regardless of network response
+    }
     setUser(null);
   };
 

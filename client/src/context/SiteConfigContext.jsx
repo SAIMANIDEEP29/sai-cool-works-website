@@ -20,6 +20,7 @@ const DEFAULT_CONFIG = {
 
 export function SiteConfigProvider({ children }) {
   const [services, setServices] = useState(SERVICES_LIST);
+  const [servicesLoaded, setServicesLoaded] = useState(false);
   const [siteConfig, setSiteConfig] = useState(DEFAULT_CONFIG);
 
   const refreshSiteData = useCallback(async () => {
@@ -36,6 +37,8 @@ export function SiteConfigProvider({ children }) {
       }
     } catch {
       // Fall back silently to static defaults
+    } finally {
+      setServicesLoaded(true);
     }
   }, []);
 
@@ -44,7 +47,7 @@ export function SiteConfigProvider({ children }) {
   }, [refreshSiteData]);
 
   return (
-    <SiteConfigContext.Provider value={{ services, siteConfig, refreshSiteData }}>
+    <SiteConfigContext.Provider value={{ services, servicesLoaded, siteConfig, refreshSiteData }}>
       {children}
     </SiteConfigContext.Provider>
   );
