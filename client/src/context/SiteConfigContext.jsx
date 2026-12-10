@@ -1,5 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { apiRequest } from '../lib/api';
+import {
+  hasSupabaseClientConfig,
+  fetchPublicServicesFromSupabase,
+  fetchPublicSiteConfigFromSupabase,
+} from '../lib/supabase';
 import { BUSINESS_INFO, SERVICES_LIST } from '../data/businessData';
 
 const SiteConfigContext = createContext(null);
@@ -36,7 +41,23 @@ export function SiteConfigProvider({ children }) {
         setSiteConfig((prev) => ({ ...prev, ...cfgRes.config }));
       }
     } catch {
-      // Fall back silently to static defaults
+      // Fallback to direct Supabase public catalog if Express backend is offline
+      if (hasSupabaseClientConfig()) {
+        try {
+          const [sbServices, sbConfig] = await Promise.all([
+            fetchPublicServicesFromSupabase(),
+            fetchPublicSiteConfigFromSupabase(),
+          ]);
+          if (Array.isArray(sbServices) && sbServices.length > 0) {
+            setServices(sbServices);
+          }
+          if (sbConfig) {
+            setSiteConfig((prev) => ({ ...prev, ...sbConfig }));
+          }
+        } catch {
+          // Fall back silently to static defaults
+        }
+      }
     } finally {
       setServicesLoaded(true);
     }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MapPin, Sparkles, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { hasSupabaseClientConfig, fetchPublicGalleryFromSupabase } from '../lib/supabase';
 import { GALLERY_CATEGORIES } from '../data/businessData';
 
 const CATEGORIES = ['All', ...GALLERY_CATEGORIES];
@@ -13,7 +14,18 @@ export default function GallerySection({ compact = false }) {
   useEffect(() => {
     apiRequest('/api/gallery')
       .then((res) => setItems(res.items || []))
-      .catch(() => setItems([]));
+      .catch(async () => {
+        if (hasSupabaseClientConfig()) {
+          try {
+            const sbItems = await fetchPublicGalleryFromSupabase();
+            setItems(sbItems || []);
+            return;
+          } catch {
+            // ignore fallback failure
+          }
+        }
+        setItems([]);
+      });
   }, []);
 
   useEffect(() => {

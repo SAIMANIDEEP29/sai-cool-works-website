@@ -1,10 +1,11 @@
 const express = require('express');
 const db = require('../db');
-const { getAllSettings, runInTransaction } = require('../db');
+const { getAllSettings, upsertSettings } = require('../db');
 const { getSafeUser, requireAdmin } = require('../auth');
 const { isSmtpConfigured, notifyStatusChange, sendTestEmails } = require('../mailer');
 const { encryptSecret } = require('../lib/crypto');
 const { formatServiceRow } = require('../lib/formatters');
+const { uploadToStorage, hasServiceRoleKey } = require('../supabaseClient');
 const {
   BOOKING_STATUSES,
   PAYMENT_METHODS,
@@ -24,62 +25,86 @@ const {
 const router = express.Router();
 router.use(requireAdmin);
 
-router.get('/overview', (_req, res) => {
-  const totalBookings = db.prepare('SELECT COUNT(*) AS count FROM bookings').get().count;
-  const pendingBookings = db
-    .prepare("SELECT COUNT(*) AS count FROM bookings WHERE status IN ('Pending', 'Confirmed', 'Technician Assigned', 'In Progress')")
-    .get().count;
-  const completedBookings = db.prepare("SELECT COUNT(*) AS count FROM bookings WHERE status = 'Completed'").get().count;
-  const emergencyBookings = db
-    .prepare("SELECT COUNT(*) AS count FROM bookings WHERE preferred_slot LIKE '%Emergency%' AND status != 'Completed' AND status != 'Cancelled'")
-    .get().count;
-  const totalCustomers = db.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'customer'").get().count;
-  const totalEmails = db.prepare('SELECT COUNT(*) AS count FROM email_notifications').get().count;
-  const unreadMessages = db.prepare("SELECT COUNT(*) AS count FROM contact_messages WHERE status = 'Unread'").get().count;
-  const estimatedRevenue = db
-    .prepare("SELECT COALESCE(SUM(estimated_amount), 0) AS total FROM bookings WHERE status != 'Cancelled'")
-    .get().total;
-  const totalServices = db.prepare('SELECT COUNT(*) AS count FROM services').get().count;
+const ALLOWED_UPLOAD_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
-  res.json({
-    stats: {
-      totalBookings,
-      pendingBookings,
-      completedBookings,
-      emergencyBookings,
-      totalCustomers,
-      totalEmails,
-      unreadMessages,
-      estimatedRevenue,
-      totalServices,
-      smtpConfigured: isSmtpConfigured(),
-    },
-  });
+router.get('/overview', async (_req, res, next) => {
+  try {
+    const [counts, smtpConfigured] = await Promise.all([
+      db.getAdminOverviewCounts(),
+      isSmtpConfigured(),
+    ]);
+    const dbStatus = db.getDbStatus();
+
+    res.json({
+      stats: {
+        ...counts,
+        smtpConfigured,
+        dbProvider: dbStatus.provider,
+        supabaseConnected: dbStatus.provider === 'supabase',
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Upload Image to Supabase Storage (gallery-images bucket)
+router.post('/upload-image', express.json({ limit: '7mb' }), async (req, res, next) => {
+  try {
+    if (!hasServiceRoleKey()) {
+      return res.status(503).json({
+        error: 'Supabase Storage uploads require SUPABASE_SERVICE_ROLE_KEY to be configured in .env.',
+      });
+    }
+
+    const { dataUrl, prefix = 'media' } = req.body || {};
+    if (typeof dataUrl !== 'string') {
+      return res.status(400).json({ error: 'Valid image dataUrl is required.' });
+    }
+
+    const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+    if (!match) {
+      return res.status(400).json({ error: 'Only JPEG, PNG, or WebP images are supported.' });
+    }
+
+    const mimeType = match[1];
+    if (!ALLOWED_UPLOAD_MIME_TYPES.has(mimeType)) {
+      return res.status(400).json({ error: 'Unsupported image format.' });
+    }
+
+    const dataBuffer = Buffer.from(match[2], 'base64');
+    if (dataBuffer.length === 0 || dataBuffer.length > 5 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Image size must be between 1 byte and 5 MB.' });
+    }
+
+    const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'media';
+    const imageUrl = await uploadToStorage({
+      bucket: 'gallery-images',
+      dataBuffer,
+      mimeType,
+      prefix: safePrefix,
+    });
+
+    res.status(201).json({ image_url: imageUrl });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Bookings CRUD
-router.get('/bookings', (req, res) => {
-  const { status, search } = req.query;
-  let sql = 'SELECT * FROM bookings WHERE 1=1';
-  const params = [];
-
-  if (status && status !== 'All') {
-    sql += ' AND status = ?';
-    params.push(String(status));
+router.get('/bookings', async (req, res, next) => {
+  try {
+    const { status, search } = req.query;
+    const bookings = await db.listAdminBookings({ status, search });
+    res.json({ bookings });
+  } catch (err) {
+    next(err);
   }
-  if (search && String(search).trim()) {
-    const term = `%${String(search).trim()}%`;
-    sql += ' AND (booking_code LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR area LIKE ? OR city LIKE ? OR service_type LIKE ?)';
-    params.push(term, term, term, term, term, term);
-  }
-  sql += ' ORDER BY created_at DESC, id DESC';
-  const bookings = db.prepare(sql).all(...params);
-  res.json({ bookings });
 });
 
 router.patch('/bookings/:id', async (req, res, next) => {
   try {
-    const existing = db.prepare('SELECT * FROM bookings WHERE id = ?').get(req.params.id);
+    const existing = await db.findBookingById(req.params.id);
     if (!existing) {
       return res.status(404).json({ error: 'Booking not found.' });
     }
@@ -132,38 +157,27 @@ router.patch('/bookings/:id', async (req, res, next) => {
       return res.status(400).json({ error: 'Units (>= 1) and amount (>= 0) must be valid numbers.' });
     }
 
-    db.prepare(`
-      UPDATE bookings
-      SET customer_name = ?, customer_phone = ?, customer_email = ?, customer_type = ?,
-          service_type = ?, ac_type = ?, brand = ?, units_count = ?,
-          area = ?, city = ?, address = ?, preferred_date = ?, preferred_slot = ?,
-          payment_method = ?, payment_status = ?, estimated_amount = ?,
-          status = ?, assigned_technician = ?, admin_notes = ?, updated_at = datetime('now')
-      WHERE id = ?
-    `).run(
-      clampText(customer_name, 100),
-      clampText(customer_phone, 25),
-      clampText(customer_email, 160),
+    const updated = await db.updateBooking(existing.id, {
+      customer_name: clampText(customer_name, 100),
+      customer_phone: clampText(customer_phone, 25),
+      customer_email: clampText(customer_email, 160),
       customer_type,
-      clampText(service_type, 100),
-      clampText(ac_type, 50),
-      clampText(brand, 50),
-      parsedUnits,
-      clampText(area, 120),
-      clampText(city, 80),
-      clampText(address, 250),
+      service_type: clampText(service_type, 100),
+      ac_type: clampText(ac_type, 50),
+      brand: clampText(brand, 50),
+      units_count: parsedUnits,
+      area: clampText(area, 120),
+      city: clampText(city, 80),
+      address: clampText(address, 250),
       preferred_date,
-      clampText(preferred_slot, 80),
+      preferred_slot: clampText(preferred_slot, 80),
       payment_method,
       payment_status,
-      parsedAmount,
+      estimated_amount: parsedAmount,
       status,
-      clampText(assigned_technician, 100),
-      clampText(admin_notes, 1000),
-      existing.id
-    );
-
-    const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(existing.id);
+      assigned_technician: clampText(assigned_technician, 100),
+      admin_notes: clampText(admin_notes, 1000),
+    });
 
     const changedImportant =
       status !== existing.status ||
@@ -181,158 +195,174 @@ router.patch('/bookings/:id', async (req, res, next) => {
   }
 });
 
-router.delete('/bookings/:id', (req, res) => {
-  const info = db.prepare('DELETE FROM bookings WHERE id = ?').run(req.params.id);
-  if (info.changes === 0) {
-    return res.status(404).json({ error: 'Booking not found.' });
+router.delete('/bookings/:id', async (req, res, next) => {
+  try {
+    const deleted = await db.deleteBookingById(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Booking not found.' });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
   }
-  res.json({ ok: true });
 });
 
 // Services CRUD
-router.get('/services', (_req, res) => {
-  const rows = db.prepare('SELECT * FROM services ORDER BY sort_order ASC, id ASC').all();
-  res.json({ services: rows.map(formatServiceRow) });
+router.get('/services', async (_req, res, next) => {
+  try {
+    const rows = await db.listServices({ activeOnly: false });
+    res.json({ services: rows.map(formatServiceRow) });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.post('/services', (req, res) => {
-  const {
-    name,
-    shortDesc,
-    startingPrice = 499,
-    turnaround = '24/7 Available',
-    image = '/images/hero-ac.jpg',
-    highlights = [],
-    isActive = true,
-  } = req.body || {};
+router.post('/services', async (req, res, next) => {
+  try {
+    const {
+      name,
+      shortDesc,
+      startingPrice = 499,
+      turnaround = '24/7 Available',
+      image = '/images/hero-ac.jpg',
+      highlights = [],
+      isActive = true,
+    } = req.body || {};
 
-  if (!name || !shortDesc) {
-    return res.status(400).json({ error: 'Service name and short description are required.' });
-  }
-  if (!isSafeImageUrl(image)) {
-    return res.status(400).json({ error: 'Image URL must be a /images/... path or https:// URL.' });
-  }
-  const parsedPrice = parseNonNegativeInt(startingPrice, 499);
-  if (parsedPrice === null) {
-    return res.status(400).json({ error: 'Starting price must be a non-negative number.' });
-  }
+    if (!name || !shortDesc) {
+      return res.status(400).json({ error: 'Service name and short description are required.' });
+    }
+    if (!isSafeImageUrl(image)) {
+      return res.status(400).json({ error: 'Image URL must be a /images/... path or https:// URL.' });
+    }
+    const parsedPrice = parseNonNegativeInt(startingPrice, 499);
+    if (parsedPrice === null) {
+      return res.status(400).json({ error: 'Starting price must be a non-negative number.' });
+    }
 
-  const baseSlug =
-    String(name)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || `service-${Date.now()}`;
-  let slug = baseSlug;
-  if (db.prepare('SELECT id FROM services WHERE slug = ?').get(slug)) {
-    slug = `${baseSlug}-${Date.now().toString().slice(-4)}`;
-  }
+    const baseSlug =
+      String(name)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || `service-${Date.now()}`;
+    let slug = baseSlug;
+    if (await db.findServiceBySlug(slug)) {
+      slug = `${baseSlug}-${Date.now().toString().slice(-4)}`;
+    }
 
-  const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM services').get().m;
-  const highlightsArray = Array.isArray(highlights)
-    ? highlights.map((s) => clampText(s, 200)).filter(Boolean)
-    : String(highlights)
-        .split('\n')
-        .map((s) => clampText(s, 200))
-        .filter(Boolean);
-
-  const result = db.prepare(`
-    INSERT INTO services (slug, name, short_desc, starting_price, turnaround, image, highlights_json, is_active, sort_order)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    slug,
-    clampText(name, 100),
-    clampText(shortDesc, 300),
-    parsedPrice,
-    clampText(turnaround, 80),
-    image.trim(),
-    JSON.stringify(highlightsArray),
-    isActive ? 1 : 0,
-    maxSort + 1
-  );
-
-  const created = db.prepare('SELECT * FROM services WHERE id = ?').get(result.lastInsertRowid);
-  res.status(201).json({ service: formatServiceRow(created) });
-});
-
-router.put('/services/:id', (req, res) => {
-  const existing = db.prepare('SELECT * FROM services WHERE id = ?').get(req.params.id);
-  if (!existing) {
-    return res.status(404).json({ error: 'Service not found.' });
-  }
-
-  const {
-    name = existing.name,
-    shortDesc = existing.short_desc,
-    startingPrice = existing.starting_price,
-    turnaround = existing.turnaround,
-    image = existing.image,
-    highlights,
-    isActive,
-    sortOrder = existing.sort_order,
-  } = req.body || {};
-
-  if (!isSafeImageUrl(image)) {
-    return res.status(400).json({ error: 'Image URL must be a /images/... path or https:// URL.' });
-  }
-  const parsedPrice = parseNonNegativeInt(startingPrice, existing.starting_price);
-  const parsedSort = parseNonNegativeInt(sortOrder, existing.sort_order);
-  if (parsedPrice === null || parsedSort === null) {
-    return res.status(400).json({ error: 'Starting price and sort order must be non-negative numbers.' });
-  }
-
-  let highlightsJson = existing.highlights_json;
-  if (highlights !== undefined) {
-    const arr = Array.isArray(highlights)
+    const highlightsArray = Array.isArray(highlights)
       ? highlights.map((s) => clampText(s, 200)).filter(Boolean)
       : String(highlights)
           .split('\n')
           .map((s) => clampText(s, 200))
           .filter(Boolean);
-    highlightsJson = JSON.stringify(arr);
+
+    const created = await db.createService({
+      slug,
+      name: clampText(name, 100),
+      short_desc: clampText(shortDesc, 300),
+      starting_price: parsedPrice,
+      turnaround: clampText(turnaround, 80),
+      image: image.trim(),
+      highlights_json: JSON.stringify(highlightsArray),
+      is_active: Boolean(isActive),
+    });
+
+    res.status(201).json({ service: formatServiceRow(created) });
+  } catch (err) {
+    next(err);
   }
-
-  db.prepare(`
-    UPDATE services
-    SET name = ?, short_desc = ?, starting_price = ?, turnaround = ?, image = ?, highlights_json = ?, is_active = ?, sort_order = ?
-    WHERE id = ?
-  `).run(
-    clampText(name, 100),
-    clampText(shortDesc, 300),
-    parsedPrice,
-    clampText(turnaround, 80),
-    image.trim(),
-    highlightsJson,
-    isActive === undefined ? existing.is_active : isActive ? 1 : 0,
-    parsedSort,
-    existing.id
-  );
-
-  const updated = db.prepare('SELECT * FROM services WHERE id = ?').get(existing.id);
-  res.json({ service: formatServiceRow(updated) });
 });
 
-router.delete('/services/:id', (req, res) => {
-  const info = db.prepare('DELETE FROM services WHERE id = ?').run(req.params.id);
-  if (info.changes === 0) {
-    return res.status(404).json({ error: 'Service not found.' });
+router.put('/services/:id', async (req, res, next) => {
+  try {
+    const existing = await db.findServiceById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Service not found.' });
+    }
+
+    const {
+      name = existing.name,
+      shortDesc = existing.short_desc,
+      startingPrice = existing.starting_price,
+      turnaround = existing.turnaround,
+      image = existing.image,
+      highlights,
+      isActive,
+      sortOrder = existing.sort_order,
+    } = req.body || {};
+
+    if (!isSafeImageUrl(image)) {
+      return res.status(400).json({ error: 'Image URL must be a /images/... path or https:// URL.' });
+    }
+    const parsedPrice = parseNonNegativeInt(startingPrice, existing.starting_price);
+    const parsedSort = parseNonNegativeInt(sortOrder, existing.sort_order);
+    if (parsedPrice === null || parsedSort === null) {
+      return res.status(400).json({ error: 'Starting price and sort order must be non-negative numbers.' });
+    }
+
+    let highlightsJson = existing.highlights_json;
+    if (highlights !== undefined) {
+      const arr = Array.isArray(highlights)
+        ? highlights.map((s) => clampText(s, 200)).filter(Boolean)
+        : String(highlights)
+            .split('\n')
+            .map((s) => clampText(s, 200))
+            .filter(Boolean);
+      highlightsJson = JSON.stringify(arr);
+    }
+
+    const updated = await db.updateService(existing.id, {
+      name: clampText(name, 100),
+      short_desc: clampText(shortDesc, 300),
+      starting_price: parsedPrice,
+      turnaround: clampText(turnaround, 80),
+      image: image.trim(),
+      highlights_json: highlightsJson,
+      is_active: isActive === undefined ? Boolean(existing.is_active) : Boolean(isActive),
+      sort_order: parsedSort,
+    });
+
+    res.json({ service: formatServiceRow(updated) });
+  } catch (err) {
+    next(err);
   }
-  res.json({ ok: true });
+});
+
+router.delete('/services/:id', async (req, res, next) => {
+  try {
+    const deleted = await db.deleteService(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Service not found.' });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Site Settings & Encrypted SMTP Config
-router.get('/settings', (_req, res) => {
-  const settings = getAllSettings();
-  res.json({
-    settings: {
-      ...settings,
-      smtp_pass: settings.smtp_pass ? '********' : '',
-      hasSmtpPass: Boolean(settings.smtp_pass),
-    },
-    smtpConfigured: isSmtpConfigured(),
-  });
+router.get('/settings', async (_req, res, next) => {
+  try {
+    const [settings, smtpConfigured] = await Promise.all([
+      getAllSettings(),
+      isSmtpConfigured(),
+    ]);
+    res.json({
+      settings: {
+        ...settings,
+        smtp_pass: settings.smtp_pass ? '********' : '',
+        hasSmtpPass: Boolean(settings.smtp_pass),
+      },
+      smtpConfigured,
+      dbProvider: db.getDbStatus().provider,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.put('/settings', (req, res, next) => {
+router.put('/settings', async (req, res, next) => {
   try {
     const allowedKeys = [
       'business_name',
@@ -365,34 +395,32 @@ router.put('/settings', (req, res, next) => {
       }
     }
 
-    runInTransaction(() => {
-      const upsert = db.prepare(`
-        INSERT INTO site_settings (key, value, updated_at)
-        VALUES (?, ?, datetime('now'))
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
-      `);
-
-      for (const key of allowedKeys) {
-        if (req.body && req.body[key] !== undefined) {
-          if (key === 'smtp_pass') {
-            if (req.body[key] === '********') continue;
-            const trimmedPass = String(req.body[key]).trim();
-            upsert.run(key, trimmedPass ? encryptSecret(trimmedPass) : '');
-          } else {
-            upsert.run(key, clampText(req.body[key], 500));
-          }
+    const entries = [];
+    for (const key of allowedKeys) {
+      if (req.body && req.body[key] !== undefined) {
+        if (key === 'smtp_pass') {
+          if (req.body[key] === '********') continue;
+          const trimmedPass = String(req.body[key]).trim();
+          entries.push([key, trimmedPass ? encryptSecret(trimmedPass) : '']);
+        } else {
+          entries.push([key, clampText(req.body[key], 500)]);
         }
       }
-    });
+    }
 
-    const updated = getAllSettings();
+    const [updated, smtpConfigured] = await Promise.all([
+      upsertSettings(entries),
+      isSmtpConfigured(),
+    ]);
+
     res.json({
       settings: {
         ...updated,
         smtp_pass: updated.smtp_pass ? '********' : '',
         hasSmtpPass: Boolean(updated.smtp_pass),
       },
-      smtpConfigured: isSmtpConfigured(),
+      smtpConfigured,
+      dbProvider: db.getDbStatus().provider,
     });
   } catch (err) {
     next(err);
@@ -413,184 +441,191 @@ router.post('/test-email', async (req, res, next) => {
 });
 
 // Customers CRUD
-router.get('/customers', (_req, res) => {
-  const customers = db.prepare(`
-    SELECT u.id, u.name, u.email, u.phone, u.address, u.city, u.role, u.created_at,
-           COUNT(b.id) AS booking_count
-    FROM users u
-    LEFT JOIN bookings b ON b.user_id = u.id
-    GROUP BY u.id
-    ORDER BY u.role ASC, u.created_at DESC
-  `).all();
-  res.json({ customers });
+router.get('/customers', async (_req, res, next) => {
+  try {
+    const customers = await db.listCustomersWithBookingCounts();
+    res.json({ customers });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.patch('/customers/:id', (req, res) => {
-  const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
-  if (!existing) {
-    return res.status(404).json({ error: 'User not found.' });
-  }
-  const {
-    name = existing.name,
-    phone = existing.phone,
-    address = existing.address,
-    city = existing.city,
-    role = existing.role,
-  } = req.body || {};
+router.patch('/customers/:id', async (req, res, next) => {
+  try {
+    const existing = await db.findUserById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+    const {
+      name = existing.name,
+      phone = existing.phone,
+      address = existing.address,
+      city = existing.city,
+      role = existing.role,
+    } = req.body || {};
 
-  if (!USER_ROLES.includes(role)) {
-    return res.status(400).json({ error: 'Invalid user role.' });
-  }
-  if (Number(req.params.id) === req.user.id && role !== 'admin') {
-    return res.status(400).json({ error: 'Cannot remove admin privileges from your own account.' });
-  }
-  if (!isValidPhone(phone)) {
-    return res.status(400).json({ error: 'Invalid phone number.' });
-  }
+    if (!USER_ROLES.includes(role)) {
+      return res.status(400).json({ error: 'Invalid user role.' });
+    }
+    if (Number(req.params.id) === req.user.id && role !== 'admin') {
+      return res.status(400).json({ error: 'Cannot remove admin privileges from your own account.' });
+    }
+    if (!isValidPhone(phone)) {
+      return res.status(400).json({ error: 'Invalid phone number.' });
+    }
 
-  const roleChanged = role !== existing.role;
-  db.prepare(`
-    UPDATE users
-    SET name = ?, phone = ?, address = ?, city = ?, role = ?, token_version = token_version + ?
-    WHERE id = ?
-  `).run(
-    clampText(name, 100),
-    clampText(phone, 25),
-    clampText(address, 250),
-    clampText(city, 80),
-    role,
-    roleChanged ? 1 : 0,
-    existing.id
-  );
-
-  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(existing.id);
-  res.json({ user: getSafeUser(updated) });
+    const roleChanged = role !== existing.role;
+    const updated = await db.updateCustomerAdmin(existing.id, {
+      name: clampText(name, 100),
+      phone: clampText(phone, 25),
+      address: clampText(address, 250),
+      city: clampText(city, 80),
+      role,
+      roleChanged,
+    });
+    res.json({ user: getSafeUser(updated) });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.delete('/customers/:id', (req, res) => {
-  if (Number(req.params.id) === req.user.id) {
-    return res.status(400).json({ error: 'Cannot delete the currently signed-in admin account.' });
+router.delete('/customers/:id', async (req, res, next) => {
+  try {
+    if (Number(req.params.id) === req.user.id) {
+      return res.status(400).json({ error: 'Cannot delete the currently signed-in admin account.' });
+    }
+    const deleted = await db.deleteUserById(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
   }
-  const info = db.prepare('DELETE FROM users WHERE id = ?').run(req.params.id);
-  if (info.changes === 0) {
-    return res.status(404).json({ error: 'User not found.' });
-  }
-  res.json({ ok: true });
 });
 
 // Email Logs
-router.get('/notifications', (req, res) => {
-  const { type } = req.query;
-  let sql = `
-    SELECT e.*, b.booking_code
-    FROM email_notifications e
-    LEFT JOIN bookings b ON b.id = e.booking_id
-  `;
-  const params = [];
-  if (type && ['admin', 'customer'].includes(String(type))) {
-    sql += ' WHERE e.recipient_type = ?';
-    params.push(String(type));
+router.get('/notifications', async (req, res, next) => {
+  try {
+    const { type } = req.query;
+    const [notifications, smtpConfigured] = await Promise.all([
+      db.listNotifications(type, 150),
+      isSmtpConfigured(),
+    ]);
+    res.json({ notifications, smtpConfigured });
+  } catch (err) {
+    next(err);
   }
-  sql += ' ORDER BY e.created_at DESC, e.id DESC LIMIT 150';
-  const notifications = db.prepare(sql).all(...params);
-  res.json({ notifications, smtpConfigured: isSmtpConfigured() });
 });
 
 // Contact Messages
-router.get('/messages', (_req, res) => {
-  const messages = db.prepare('SELECT * FROM contact_messages ORDER BY created_at DESC, id DESC').all();
-  res.json({ messages });
+router.get('/messages', async (_req, res, next) => {
+  try {
+    const messages = await db.listContactMessages();
+    res.json({ messages });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.patch('/messages/:id', (req, res) => {
-  const { status = 'Replied' } = req.body || {};
-  if (!['Unread', 'Replied'].includes(status)) {
-    return res.status(400).json({ error: 'Invalid message status.' });
+router.patch('/messages/:id', async (req, res, next) => {
+  try {
+    const { status = 'Replied' } = req.body || {};
+    if (!['Unread', 'Replied'].includes(status)) {
+      return res.status(400).json({ error: 'Invalid message status.' });
+    }
+    const updated = await db.updateContactMessageStatus(req.params.id, status);
+    if (!updated) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+    res.json({ message: updated });
+  } catch (err) {
+    next(err);
   }
-  const info = db.prepare('UPDATE contact_messages SET status = ? WHERE id = ?').run(status, req.params.id);
-  if (info.changes === 0) {
-    return res.status(404).json({ error: 'Message not found.' });
-  }
-  const updated = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(req.params.id);
-  res.json({ message: updated });
 });
 
-router.delete('/messages/:id', (req, res) => {
-  const info = db.prepare('DELETE FROM contact_messages WHERE id = ?').run(req.params.id);
-  if (info.changes === 0) {
-    return res.status(404).json({ error: 'Message not found.' });
+router.delete('/messages/:id', async (req, res, next) => {
+  try {
+    const deleted = await db.deleteContactMessage(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
   }
-  res.json({ ok: true });
 });
 
 // Gallery CRUD
-router.post('/gallery', (req, res) => {
-  const { title, category, location, description, image_url = '/images/gallery-servicing.jpg' } = req.body || {};
-  if (!title || !category || !location || !description) {
-    return res.status(400).json({ error: 'All gallery fields are required.' });
+router.post('/gallery', async (req, res, next) => {
+  try {
+    const { title, category, location, description, image_url = '/images/gallery-servicing.jpg' } = req.body || {};
+    if (!title || !category || !location || !description) {
+      return res.status(400).json({ error: 'All gallery fields are required.' });
+    }
+    if (!GALLERY_CATEGORIES.includes(category)) {
+      return res.status(400).json({ error: 'Invalid gallery category.' });
+    }
+    if (!isSafeImageUrl(image_url)) {
+      return res.status(400).json({ error: 'Image URL must be a /images/... path or https:// URL.' });
+    }
+    const item = await db.createGalleryItem({
+      title: clampText(title, 150),
+      category,
+      location: clampText(location, 120),
+      description: clampText(description, 500),
+      image_url: image_url.trim(),
+    });
+    res.status(201).json({ item });
+  } catch (err) {
+    next(err);
   }
-  if (!GALLERY_CATEGORIES.includes(category)) {
-    return res.status(400).json({ error: 'Invalid gallery category.' });
-  }
-  if (!isSafeImageUrl(image_url)) {
-    return res.status(400).json({ error: 'Image URL must be a /images/... path or https:// URL.' });
-  }
-  const result = db.prepare(`
-    INSERT INTO gallery_items (title, category, location, description, image_url, is_featured)
-    VALUES (?, ?, ?, ?, ?, 1)
-  `).run(
-    clampText(title, 150),
-    category,
-    clampText(location, 120),
-    clampText(description, 500),
-    image_url.trim()
-  );
-
-  const item = db.prepare('SELECT * FROM gallery_items WHERE id = ?').get(result.lastInsertRowid);
-  res.status(201).json({ item });
 });
 
-router.put('/gallery/:id', (req, res) => {
-  const existing = db.prepare('SELECT * FROM gallery_items WHERE id = ?').get(req.params.id);
-  if (!existing) {
-    return res.status(404).json({ error: 'Gallery item not found.' });
-  }
-  const {
-    title = existing.title,
-    category = existing.category,
-    location = existing.location,
-    description = existing.description,
-    image_url = existing.image_url,
-  } = req.body || {};
+router.put('/gallery/:id', async (req, res, next) => {
+  try {
+    const existing = await db.findGalleryById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Gallery item not found.' });
+    }
+    const {
+      title = existing.title,
+      category = existing.category,
+      location = existing.location,
+      description = existing.description,
+      image_url = existing.image_url,
+    } = req.body || {};
 
-  if (!GALLERY_CATEGORIES.includes(category)) {
-    return res.status(400).json({ error: 'Invalid gallery category.' });
-  }
-  if (!isSafeImageUrl(image_url)) {
-    return res.status(400).json({ error: 'Image URL must be a /images/... path or https:// URL.' });
-  }
+    if (!GALLERY_CATEGORIES.includes(category)) {
+      return res.status(400).json({ error: 'Invalid gallery category.' });
+    }
+    if (!isSafeImageUrl(image_url)) {
+      return res.status(400).json({ error: 'Image URL must be a /images/... path or https:// URL.' });
+    }
 
-  db.prepare(`
-    UPDATE gallery_items SET title = ?, category = ?, location = ?, description = ?, image_url = ? WHERE id = ?
-  `).run(
-    clampText(title, 150),
-    category,
-    clampText(location, 120),
-    clampText(description, 500),
-    image_url.trim(),
-    existing.id
-  );
-
-  const updated = db.prepare('SELECT * FROM gallery_items WHERE id = ?').get(existing.id);
-  res.json({ item: updated });
+    const updated = await db.updateGalleryItem(existing.id, {
+      title: clampText(title, 150),
+      category,
+      location: clampText(location, 120),
+      description: clampText(description, 500),
+      image_url: image_url.trim(),
+    });
+    res.json({ item: updated });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.delete('/gallery/:id', (req, res) => {
-  const info = db.prepare('DELETE FROM gallery_items WHERE id = ?').run(req.params.id);
-  if (info.changes === 0) {
-    return res.status(404).json({ error: 'Gallery item not found.' });
+router.delete('/gallery/:id', async (req, res, next) => {
+  try {
+    const deleted = await db.deleteGalleryItem(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Gallery item not found.' });
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
   }
-  res.json({ ok: true });
 });
 
 module.exports = router;

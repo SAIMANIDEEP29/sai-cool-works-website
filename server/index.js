@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 const cors = require('cors');
+const { initDatabase } = require('./db');
 const { securityHeaders, getCorsOptions } = require('./middleware/security');
 const authRoutes = require('./routes/auth');
 const publicRoutes = require('./routes/public');
@@ -55,6 +56,13 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'An internal server error occurred.' });
 });
 
-app.listen(PORT, () => {
-  console.log(`Sai Cool Works server listening on http://localhost:${PORT}`);
-});
+initDatabase()
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`Sai Cool Works server listening on http://localhost:${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error('Failed to initialize database:', err);
+    process.exit(1);
+  });

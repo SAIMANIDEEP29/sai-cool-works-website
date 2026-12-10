@@ -22,8 +22,8 @@ function formatServiceRow(row) {
   };
 }
 
-function getPublicSiteConfig() {
-  const s = getAllSettings();
+async function getPublicSiteConfig() {
+  const s = await getAllSettings();
   return {
     business_name: s.business_name,
     tagline: s.tagline,

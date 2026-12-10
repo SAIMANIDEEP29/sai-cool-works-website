@@ -83,7 +83,7 @@ function extractToken(req) {
   return null;
 }
 
-function optionalAuth(req, _res, next) {
+async function optionalAuth(req, _res, next) {
   const token = extractToken(req);
   if (!token) {
     req.user = null;
@@ -91,7 +91,7 @@ function optionalAuth(req, _res, next) {
   }
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(decoded.id);
+    const user = await db.findUserById(decoded.id);
     if (!user || (decoded.tv || 1) !== (user.token_version || 1)) {
       req.user = null;
     } else {

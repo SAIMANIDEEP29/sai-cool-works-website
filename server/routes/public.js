@@ -35,41 +35,60 @@ const contactLimiter = createRateLimiter({
   message: 'Too many contact submissions. Please call or WhatsApp us directly.',
 });
 
-router.get('/health', (_req, res) => {
-  const cfg = getPublicSiteConfig();
-  res.json({
-    ok: true,
-    business: cfg.business_name,
-    owner: cfg.owner_name,
-    phone: cfg.phone,
-    email: cfg.email,
-    location: cfg.location,
-    coverage: cfg.coverage,
-    smtpConfigured: isSmtpConfigured(),
-  });
+function isUniqueConstraintError(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  return err?.code === '23505' || err?.status === 409 || msg.includes('unique') || msg.includes('duplicate');
+}
+
+router.get('/health', async (_req, res, next) => {
+  try {
+    const [cfg, smtpConfigured] = await Promise.all([getPublicSiteConfig(), isSmtpConfigured()]);
+    const dbStatus = db.getDbStatus();
+    res.json({
+      ok: true,
+      business: cfg.business_name,
+      owner: cfg.owner_name,
+      phone: cfg.phone,
+      email: cfg.email,
+      location: cfg.location,
+      coverage: cfg.coverage,
+      smtpConfigured,
+      dbProvider: dbStatus.provider,
+      supabaseConnected: dbStatus.provider === 'supabase',
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.get('/site-config', (_req, res) => {
-  res.json({ config: getPublicSiteConfig() });
+router.get('/site-config', async (_req, res, next) => {
+  try {
+    res.json({ config: await getPublicSiteConfig() });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.get('/services', (_req, res) => {
-  const rows = db.prepare('SELECT * FROM services WHERE is_active = 1 ORDER BY sort_order ASC, id ASC').all();
-  res.json({ services: rows.map(formatServiceRow) });
+router.get('/services', async (_req, res, next) => {
+  try {
+    const rows = await db.listServices({ activeOnly: true });
+    res.json({ services: rows.map(formatServiceRow) });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.get('/gallery', (req, res) => {
-  const { category } = req.query;
-  let items;
-  if (category && category !== 'All') {
-    if (!GALLERY_CATEGORIES.includes(String(category))) {
+router.get('/gallery', async (req, res, next) => {
+  try {
+    const { category } = req.query;
+    if (category && category !== 'All' && !GALLERY_CATEGORIES.includes(String(category))) {
       return res.json({ items: [] });
     }
-    items = db.prepare('SELECT * FROM gallery_items WHERE category = ? ORDER BY id DESC').all(String(category));
-  } else {
-    items = db.prepare('SELECT * FROM gallery_items ORDER BY id DESC').all();
+    const items = await db.listGallery(category);
+    res.json({ items });
+  } catch (err) {
+    next(err);
   }
-  res.json({ items });
 });
 
 router.post('/bookings', bookingLimiter, optionalAuth, async (req, res, next) => {
@@ -114,62 +133,51 @@ router.post('/bookings', bookingLimiter, optionalAuth, async (req, res, next) =>
     }
 
     const units = Math.max(1, Math.min(50, Math.round(Number(units_count) || 1)));
-    const svcRow = db
-      .prepare('SELECT name, starting_price FROM services WHERE LOWER(name) = LOWER(?) AND is_active = 1')
-      .get(clampText(service_type, 100));
+    const svcRow = await db.findActiveServiceByName(clampText(service_type, 100));
 
     const resolvedServiceName = svcRow ? svcRow.name : 'Other AC Service';
     const unitRate = svcRow ? Number(svcRow.starting_price) : 499;
     const estimatedAmount = unitRate * units;
     const userId = req.user ? req.user.id : null;
 
-    const insertStmt = db.prepare(`
-      INSERT INTO bookings (
-        booking_code, user_id, customer_name, customer_phone, customer_email,
-        customer_type, service_type, ac_type, brand, units_count,
-        area, city, address, preferred_date, preferred_slot,
-        issue_description, payment_method, payment_status, estimated_amount, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, 'Pending')
-    `);
-
-    let insertedId = null;
+    let booking = null;
     for (let attempt = 0; attempt < 5; attempt++) {
       const bookingCode = generateBookingCode();
       try {
-        const result = insertStmt.run(
-          bookingCode,
-          userId,
-          clampText(customer_name, 100),
-          clampText(customer_phone, 25),
-          String(customer_email).trim().toLowerCase(),
+        booking = await db.createBooking({
+          booking_code: bookingCode,
+          user_id: userId,
+          customer_name: clampText(customer_name, 100),
+          customer_phone: clampText(customer_phone, 25),
+          customer_email: String(customer_email).trim().toLowerCase(),
           customer_type,
-          resolvedServiceName,
-          clampText(ac_type, 50),
-          clampText(brand, 50),
-          units,
-          clampText(area, 120),
-          clampText(city, 80),
-          clampText(address, 250),
-          preferred_date.trim(),
-          clampText(preferred_slot, 80),
-          clampText(issue_description, 1000),
+          service_type: resolvedServiceName,
+          ac_type: clampText(ac_type, 50),
+          brand: clampText(brand, 50),
+          units_count: units,
+          area: clampText(area, 120),
+          city: clampText(city, 80),
+          address: clampText(address, 250),
+          preferred_date: preferred_date.trim(),
+          preferred_slot: clampText(preferred_slot, 80),
+          issue_description: clampText(issue_description, 1000),
           payment_method,
-          estimatedAmount
-        );
-        insertedId = result.lastInsertRowid;
-        break;
+          payment_status: 'Pending',
+          estimated_amount: estimatedAmount,
+          status: 'Pending',
+        });
+        if (booking) break;
       } catch (err) {
-        if (!String(err.message || '').includes('UNIQUE')) {
+        if (!isUniqueConstraintError(err)) {
           throw err;
         }
       }
     }
 
-    if (!insertedId) {
+    if (!booking) {
       throw new Error('Failed to generate a unique booking code.');
     }
 
-    const booking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(insertedId);
     const notificationResult = await notifyNewBooking(booking);
 
     res.status(201).json({
@@ -182,37 +190,34 @@ router.post('/bookings', bookingLimiter, optionalAuth, async (req, res, next) =>
 });
 
 // Strict ownership: only return bookings owned by authenticated user_id
-router.get('/bookings/my', requireAuth, (req, res) => {
-  const bookings = db.prepare(`
-    SELECT * FROM bookings
-    WHERE user_id = ?
-    ORDER BY created_at DESC, id DESC
-  `).all(req.user.id);
-  res.json({ bookings });
+router.get('/bookings/my', requireAuth, async (req, res, next) => {
+  try {
+    const bookings = await db.listBookingsByUserId(req.user.id);
+    res.json({ bookings });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.get('/bookings/track', trackLimiter, (req, res) => {
-  const { code, phone } = req.query;
-  if (!code || !phone) {
-    return res.status(400).json({ error: 'Booking code and phone number are required.' });
+router.get('/bookings/track', trackLimiter, async (req, res, next) => {
+  try {
+    const { code, phone } = req.query;
+    if (!code || !phone) {
+      return res.status(400).json({ error: 'Booking code and phone number are required.' });
+    }
+    const booking = await db.findBookingByCodeAndPhone(code, phone);
+    if (!booking) {
+      return res.status(404).json({ error: 'No booking found with that code and phone number.' });
+    }
+    res.json({ booking });
+  } catch (err) {
+    next(err);
   }
-  const booking = db.prepare(`
-    SELECT booking_code, customer_type, service_type, ac_type, brand, units_count,
-           area, city, preferred_date, preferred_slot, payment_method, payment_status,
-           estimated_amount, status, assigned_technician, created_at, updated_at
-    FROM bookings
-    WHERE UPPER(booking_code) = ? AND customer_phone = ?
-  `).get(String(code).trim().toUpperCase(), String(phone).trim());
-
-  if (!booking) {
-    return res.status(404).json({ error: 'No booking found with that code and phone number.' });
-  }
-  res.json({ booking });
 });
 
 router.patch('/bookings/:id/cancel', requireAuth, async (req, res, next) => {
   try {
-    const booking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(req.params.id);
+    const booking = await db.findBookingById(req.params.id);
     if (!booking) {
       return res.status(404).json({ error: 'Booking not found.' });
     }
@@ -224,8 +229,7 @@ router.patch('/bookings/:id/cancel', requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: `Cannot cancel a booking that is already "${booking.status}".` });
     }
 
-    db.prepare(`UPDATE bookings SET status = 'Cancelled', updated_at = datetime('now') WHERE id = ?`).run(booking.id);
-    const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(booking.id);
+    const updated = await db.updateBooking(booking.id, { status: 'Cancelled' });
     await notifyStatusChange(updated, 'customer_cancelled');
     res.json({ booking: updated });
   } catch (err) {
@@ -233,32 +237,32 @@ router.patch('/bookings/:id/cancel', requireAuth, async (req, res, next) => {
   }
 });
 
-router.post('/contact', contactLimiter, (req, res) => {
-  const { name, phone, email = '', area = 'Vijayawada', subject, message } = req.body || {};
-  if (!name || !phone || !subject || !message) {
-    return res.status(400).json({ error: 'Name, phone, subject, and message are required.' });
-  }
-  if (!isValidPhone(phone)) {
-    return res.status(400).json({ error: 'Please provide a valid 10-digit mobile number.' });
-  }
-  if (email && !isValidEmail(email)) {
-    return res.status(400).json({ error: 'Please provide a valid email address.' });
-  }
+router.post('/contact', contactLimiter, async (req, res, next) => {
+  try {
+    const { name, phone, email = '', area = 'Vijayawada', subject, message } = req.body || {};
+    if (!name || !phone || !subject || !message) {
+      return res.status(400).json({ error: 'Name, phone, subject, and message are required.' });
+    }
+    if (!isValidPhone(phone)) {
+      return res.status(400).json({ error: 'Please provide a valid 10-digit mobile number.' });
+    }
+    if (email && !isValidEmail(email)) {
+      return res.status(400).json({ error: 'Please provide a valid email address.' });
+    }
 
-  const result = db.prepare(`
-    INSERT INTO contact_messages (name, phone, email, area, subject, message, status)
-    VALUES (?, ?, ?, ?, ?, ?, 'Unread')
-  `).run(
-    clampText(name, 100),
-    clampText(phone, 25),
-    clampText(email, 160),
-    clampText(area, 120),
-    clampText(subject, 160),
-    clampText(message, 2000)
-  );
+    const item = await db.createContactMessage({
+      name: clampText(name, 100),
+      phone: clampText(phone, 25),
+      email: clampText(email, 160),
+      area: clampText(area, 120),
+      subject: clampText(subject, 160),
+      message: clampText(message, 2000),
+    });
 
-  const item = db.prepare('SELECT * FROM contact_messages WHERE id = ?').get(result.lastInsertRowid);
-  res.status(201).json({ contactMessage: item });
+    res.status(201).json({ contactMessage: item });
+  } catch (err) {
+    next(err);
+  }
 });
 
 module.exports = router;

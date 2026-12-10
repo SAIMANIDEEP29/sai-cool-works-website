@@ -1,6 +1,5 @@
 const nodemailer = require('nodemailer');
-const db = require('./db');
-const { getAllSettings } = require('./db');
+const { getAllSettings, logEmailNotification } = require('./db');
 const { decryptSecret } = require('./lib/crypto');
 
 function escapeHtml(value) {
@@ -12,8 +11,8 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-function getMailConfig() {
-  const s = getAllSettings();
+async function getMailConfig() {
+  const s = await getAllSettings();
   const smtpHost = s.smtp_host || process.env.SMTP_HOST || 'smtp.gmail.com';
   const smtpPort = Number(s.smtp_port || process.env.SMTP_PORT || 587);
   const smtpUser = s.smtp_user || process.env.SMTP_USER || '';
@@ -36,12 +35,12 @@ function getMailConfig() {
   };
 }
 
-function isSmtpConfigured() {
-  return getMailConfig().configured;
+async function isSmtpConfigured() {
+  const cfg = await getMailConfig();
+  return cfg.configured;
 }
 
-function getTransporter() {
-  const cfg = getMailConfig();
+function buildTransporter(cfg) {
   if (!cfg.configured) return null;
   return nodemailer.createTransport({
     host: cfg.smtpHost,
@@ -55,8 +54,8 @@ function getTransporter() {
 }
 
 async function sendAndLogEmail({ bookingId, to, recipientType, subject, textPreview, html }) {
-  const cfg = getMailConfig();
-  const transporter = getTransporter();
+  const cfg = await getMailConfig();
+  const transporter = buildTransporter(cfg);
   let status = 'simulated_logged';
   let errorMessage = '';
 
@@ -76,16 +75,21 @@ async function sendAndLogEmail({ bookingId, to, recipientType, subject, textPrev
     }
   }
 
-  db.prepare(`
-    INSERT INTO email_notifications (booking_id, recipient_email, recipient_type, subject, body_preview, status, error_message)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(bookingId || null, to, recipientType || 'admin', subject, textPreview, status, errorMessage);
+  await logEmailNotification({
+    booking_id: bookingId || null,
+    recipient_email: to,
+    recipient_type: recipientType || 'admin',
+    subject,
+    body_preview: textPreview,
+    status,
+    error_message: errorMessage,
+  });
 
   return { status, errorMessage, recipient: to, recipientType };
 }
 
 async function notifyNewBooking(booking) {
-  const cfg = getMailConfig();
+  const cfg = await getMailConfig();
   const isEmergency = String(booking.preferred_slot || '').toLowerCase().includes('emergency');
 
   const safeBiz = escapeHtml(cfg.businessName);
@@ -186,7 +190,7 @@ async function notifyNewBooking(booking) {
 }
 
 async function notifyStatusChange(booking, reason = 'status_updated') {
-  const cfg = getMailConfig();
+  const cfg = await getMailConfig();
   const safeBiz = escapeHtml(cfg.businessName);
   const safePhone = escapeHtml(cfg.businessPhone);
   const safeCode = escapeHtml(booking.booking_code);
@@ -265,7 +269,7 @@ async function notifyStatusChange(booking, reason = 'status_updated') {
 }
 
 async function sendTestEmails(testCustomerEmail) {
-  const cfg = getMailConfig();
+  const cfg = await getMailConfig();
   const safeBiz = escapeHtml(cfg.businessName);
   const safeOwner = escapeHtml(cfg.ownerName);
   const safePhone = escapeHtml(cfg.businessPhone);

@@ -355,13 +355,31 @@ export default function AdminDashboardPage() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={loadAll}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer self-start"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh Data
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 self-start">
+            {stats && (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                  stats.supabaseConnected
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    stats.supabaseConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`}
+                />
+                {stats.supabaseConnected ? 'DB: Supabase Postgres' : 'DB: SQLite Fallback'}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={loadAll}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh Data
+            </button>
+          </div>
         </div>
 
         {fetchError && (

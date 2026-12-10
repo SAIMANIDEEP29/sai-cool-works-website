@@ -30,25 +30,23 @@ router.post('/register', authLimiter, async (req, res, next) => {
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
-    const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get(normalizedEmail);
+    const existing = await db.findUserByEmail(normalizedEmail);
     if (existing) {
       return res.status(409).json({ error: 'An account with this email already exists.' });
     }
 
     const passwordHash = await bcrypt.hash(String(password), 10);
-    const result = db.prepare(`
-      INSERT INTO users (name, email, phone, address, city, password_hash, role, token_version)
-      VALUES (?, ?, ?, ?, ?, ?, 'customer', 1)
-    `).run(
-      clampText(name, 100),
-      normalizedEmail,
-      clampText(phone, 25),
-      clampText(address, 250),
-      clampText(city, 80),
-      passwordHash
-    );
+    const user = await db.createUser({
+      name: clampText(name, 100),
+      email: normalizedEmail,
+      phone: clampText(phone, 25),
+      address: clampText(address, 250),
+      city: clampText(city, 80),
+      password_hash: passwordHash,
+      role: 'customer',
+      token_version: 1,
+    });
 
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
     const token = signToken(user);
     setAuthCookie(res, token);
     res.status(201).json({ token, user: getSafeUser(user) });
@@ -65,7 +63,7 @@ router.post('/login', authLimiter, async (req, res, next) => {
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
-    const user = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(normalizedEmail);
+    const user = await db.findUserByEmail(normalizedEmail);
     const matches = user ? await bcrypt.compare(String(password), user.password_hash) : false;
 
     if (!user || !matches) {
@@ -80,7 +78,7 @@ router.post('/login', authLimiter, async (req, res, next) => {
   }
 });
 
-router.post('/logout', (req, res) => {
+router.post('/logout', (_req, res) => {
   clearAuthCookie(res);
   res.json({ ok: true });
 });
@@ -99,40 +97,34 @@ router.put('/profile', requireAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
     }
 
-    if (newPassword && String(newPassword).length > 0) {
+    let passwordHash = null;
+    const changingPassword = Boolean(newPassword && String(newPassword).length > 0);
+    if (changingPassword) {
       if (String(newPassword).length < 6 || String(newPassword).length > 128) {
         return res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
       }
-      const hash = await bcrypt.hash(String(newPassword), 10);
-      db.prepare(`
-        UPDATE users
-        SET name = ?, phone = ?, address = ?, city = ?, password_hash = ?, token_version = token_version + 1
-        WHERE id = ?
-      `).run(
-        clampText(name, 100),
-        clampText(phone, 25),
-        clampText(address || '', 250),
-        clampText(city || 'Vijayawada', 80),
-        hash,
-        req.user.id
-      );
-      const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+      passwordHash = await bcrypt.hash(String(newPassword), 10);
+    }
+
+    const updated = await db.updateUserProfile(req.user.id, {
+      name: clampText(name, 100),
+      phone: clampText(phone, 25),
+      address: clampText(address || '', 250),
+      city: clampText(city || 'Vijayawada', 80),
+      password_hash: passwordHash,
+      bumpTokenVersion: changingPassword,
+    });
+
+    if (!updated) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+
+    if (changingPassword) {
       const freshToken = signToken(updated);
       setAuthCookie(res, freshToken);
       return res.json({ user: getSafeUser(updated), token: freshToken });
     }
 
-    db.prepare(`
-      UPDATE users SET name = ?, phone = ?, address = ?, city = ? WHERE id = ?
-    `).run(
-      clampText(name, 100),
-      clampText(phone, 25),
-      clampText(address || '', 250),
-      clampText(city || 'Vijayawada', 80),
-      req.user.id
-    );
-
-    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
     res.json({ user: getSafeUser(updated) });
   } catch (err) {
     next(err);
