@@ -1,7 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DatabaseSync } = require('node:sqlite');
 const bcrypt = require('bcryptjs');
 const {
   DEFAULT_SERVICES,
@@ -38,6 +37,7 @@ function getDbStatus() {
 function getSqliteDb() {
   if (sqliteDb) return sqliteDb;
 
+  const { DatabaseSync } = require('node:sqlite');
   const dataDir = path.join(__dirname, '..', 'data');
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
